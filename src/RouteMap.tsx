@@ -4,16 +4,16 @@ import type { Map as MapView, GeoJSONSource, LngLatBoundsLike, FilterSpecificati
 import 'maplibre-gl/dist/maplibre-gl.css';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import { regionalCorridors, routeCheckpoints, corridorKm } from './routeNetwork';
-import { posts, type Scenario } from './model';
+import { posts, roadState, usePlan, type Scenario } from './model';
 
 const statewide: LngLatBoundsLike = [[91.75, 26.95], [96.95, 28.65]];
 const depot: [number, number] = [93.61, 27.10];
 const toMapPoint = ([lat, lon]: number[]): [number, number] => [lon, lat];
-const routes = (post: number, blocked: boolean, watch: boolean) => ({
+const routes = (post: number, states: readonly string[]) => ({
   type: 'FeatureCollection' as const,
   features: posts.map((site, index) => ({
     type: 'Feature' as const,
-    properties: { index, selected: post === index, blocked: blocked && index === 0, watch: watch && index === 0 },
+    properties: { index, selected: post === index, blocked: states[index] === 'Closed', watch: states[index] === 'Closure watch' },
     geometry: { type: 'LineString' as const, coordinates: site.road.map(toMapPoint) },
   })),
 });
@@ -47,8 +47,7 @@ export function RouteMap({ post, scenario, hour, focus, select }: {
   const [network, setNetwork] = useState(true);
   const [corridor,setCorridor]=useState(-1);
   const activeCorridor=regionalCorridors[corridor];
-  const blocked = scenario === 'Forecast closure' && hour >= 12 && hour < 60;
-  const watch = scenario === 'Forecast closure' && hour < 12;
+  const plan = usePlan();
 
   useEffect(() => {
     let active = true;
@@ -87,7 +86,7 @@ export function RouteMap({ post, scenario, hour, focus, select }: {
         instance.on('click','regional-network',event=>{const index=event.features?.[0]?.properties.index;if(typeof index==='number')setCorridor(index);});
         instance.addLayer({id:'regional-checkpoints',type:'circle',source:'regional-staging',paint:{'circle-radius':4,'circle-color':'#477b90','circle-stroke-color':'#fff','circle-stroke-width':1.6}});
         instance.addLayer({id:'regional-labels',type:'symbol',source:'regional-staging',layout:{'text-field':['get','label'],'text-size':11,'text-offset':[0,0.8],'text-anchor':'top'},paint:{'text-color':'#32576b','text-halo-color':'#fff','text-halo-width':1.5}});
-        instance.addSource('relief-routes', { type: 'geojson', data: routes(-1, false, false) });
+        instance.addSource('relief-routes', { type: 'geojson', data: routes(-1, []) });
         const open: FilterSpecification = ['==', ['get', 'blocked'], false];
         const closed: FilterSpecification = ['==', ['get', 'blocked'], true];
         instance.addLayer({ id: 'route-outline', type: 'line', source: 'relief-routes', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-width': 8, 'line-color': '#ffffff' } });
@@ -114,18 +113,20 @@ export function RouteMap({ post, scenario, hour, focus, select }: {
 
   useEffect(() => {
     if (status !== 'ready') return;
-    map.current?.getSource<GeoJSONSource>('relief-routes')?.setData(routes(post, blocked, watch));
-    map.current?.getSource<GeoJSONSource>('regional-corridors')?.setData(regionalData(blocked,watch));
+    const states = posts.map((_, index) => roadState(plan, index, hour));
+    map.current?.getSource<GeoJSONSource>('relief-routes')?.setData(routes(post, states));
+    map.current?.getSource<GeoJSONSource>('regional-corridors')?.setData(regionalData(states[0] === 'Closed', states[0] === 'Closure watch'));
     pins.current.forEach((pin, index) => {
       pin.setAttribute('aria-pressed', String(index === post));
-      pin.classList.toggle('blocked', blocked && index === 0);
-      pin.classList.toggle('watch', watch && index === 0);
-      pin.classList.toggle('report-stale', scenario === 'Late field report' && index === 1);
+      const stale = [0, 1, 2].some(item => plan.lines[index + ':' + item].committed.stale);
+      pin.classList.toggle('blocked', states[index] === 'Closed');
+      pin.classList.toggle('watch', states[index] === 'Closure watch');
+      pin.classList.toggle('report-stale', stale);
       pin.classList.toggle('demand-surge', scenario === 'Demand surge');
-      pin.title = scenario === 'Late field report' && index === 1 ? 'Stock count is stale' : scenario === 'Demand surge' ? 'Higher consumption in this scenario' : '';
+      pin.title = stale ? 'Stock count is stale' : scenario === 'Demand surge' ? 'Higher consumption in this scenario' : '';
 
     });
-  }, [status, post, blocked, watch, scenario]);
+  }, [status, post, plan, hour, scenario]);
 
   useEffect(() => {
     if (status !== 'ready' || !focus) return;

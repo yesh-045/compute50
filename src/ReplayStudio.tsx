@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Activity, ArrowUpRight, Boxes, Minus, Maximize, GitBranch, Map, Pause, Play, Plus, RotateCcw, Truck, Zap } from 'lucide-react';
 import './replay-editor.css';
-import { posts, supplies, scenarios, usePlan, type Approved, type Scenario } from './model';
+import { posts, roadState, supplies, scenarios, usePlan, type Approved, type FieldReport, type Scenario } from './model';
+import { reportApplies, reportNames } from './FieldReportsWorkspace';
 
 type Snapshot = { hours: number; posts: number; first: string };
 type ReplayProps = {
-  bookings: Approved[]; scenario: Scenario; hour: number; available: number; stats: Snapshot;
+  bookings: Approved[]; reports: FieldReport[]; scenario: Scenario; hour: number; available: number; stats: Snapshot;
   comparisons: Record<Scenario, Snapshot>;
   setHour: (hour: number) => void; choose: (scenario: Scenario) => void; reset: () => void;
   open: (page: 'Routes' | 'Posts' | 'Analysis' | 'Dispatch' | 'Alerts') => void;
@@ -18,7 +19,7 @@ const description: Record<Scenario, string> = {
 };
 const stamp = (hour: number) => 'H' + String(hour).padStart(2, '0');
 
-export function ReplayStudio({ bookings, scenario, hour, available, stats, comparisons, setHour, choose, reset, open }: ReplayProps) {
+export function ReplayStudio({ bookings, reports, scenario, hour, available, stats, comparisons, setHour, choose, reset, open }: ReplayProps) {
   const plan = usePlan();
   const [playing, setPlaying] = useState(false);
   const [pane,setPane] = useState<'Stock'|'Events'|'Node'>('Stock');
@@ -26,16 +27,17 @@ export function ReplayStudio({ bookings, scenario, hour, available, stats, compa
   const [zoom, setZoom] = useState(1);
   const [speed, setSpeed] = useState(1);
   const [step, setStep] = useState(0);
-  const closed = scenario === 'Forecast closure' && hour >= 12 && hour < 60;
-  const access = closed ? 'Foothill closed' : scenario === 'Forecast closure' && hour < 12 ? 'Closure forecast' : 'Roads open';
-  const events = scenario === 'Forecast closure'
-    ? [{ hour: 0, name: 'Forecast issued' }, { hour: 12, name: 'Foothill closes' }, { hour: 60, name: 'Foothill reopens' }]
-    : [{ hour: 0, name: scenario === 'Demand surge' ? 'Surge applied' : scenario === 'Late field report' ? 'Stale count flagged' : 'Baseline starts' }];
+  const closed = posts.filter((_, index) => roadState(plan, index, hour) === 'Closed').length;
+  const access = closed ? `${closed} ${closed === 1 ? 'road' : 'roads'} closed`
+    : posts.some((_, index) => roadState(plan, index, hour) === 'Closure watch') ? 'Closure ahead' : 'Roads open';
+  const events = [{ hour: 0, name: 'Scenario starts' }, ...plan.roadWindows.flatMap((windows, post) =>
+    windows.flatMap(window => [{ hour: window.start, name: posts[post].name + ' access closes' },
+                              { hour: window.end, name: posts[post].name + ' access reopens' }])).filter(event => event.hour <= 72)];
   const currentEvent = events.filter((event) => event.hour <= hour).at(-1);
   const steps = [
     { name: 'Scenario inputs', kind: 'Trigger', value: scenario, icon: Zap, tone: 'source', detail: description[scenario], facts: [['Replay hour', stamp(hour)], ['Last event', currentEvent?.name ?? '—']], target: 'Alerts' as const },
     { name: 'Inventory', kind: 'Stock', value: scenario === 'Late field report' ? '1 stale count' : '9 stock lines', icon: Boxes, tone: 'stock', detail: 'Opening counts and expected deliveries establish the stock available at each post.', facts: [['Posts', '3'], ['Supply types', '3']], target: 'Posts' as const },
-    { name: 'Road access', kind: 'Condition', value: access, icon: Map, tone: 'road', detail: closed ? 'Foothill is closed until H60.' : 'Check road access at the replay hour and review the delivery window.', facts: [['Passable routes', closed ? '2 of 3' : '3 of 3'], ['Foothill access', access]], target: 'Routes' as const },
+    { name: 'Road access', kind: 'Condition', value: access, icon: Map, tone: 'road', detail: 'Check the access timeline and review upcoming delivery windows.', facts: [['Passable routes', (3 - closed) + ' of 3'], ['Current access', access]], target: 'Routes' as const },
     { name: 'Stockout forecast', kind: 'Projection', value: stats.hours + 'h short', icon: Activity, tone: 'forecast', detail: 'Project supply by item and post. Shortage hours count each affected post–item line.', facts: [['First projected gap', stats.first], ['Posts affected', String(stats.posts)]], target: 'Analysis' as const },
     { name: 'Dispatch decision', kind: 'Output', value: available + ' trucks free', icon: Truck, tone: 'output', detail: 'Compare the optimized and routine plans, then approve a load or escalate the shortage.', facts: [['Available trucks', available + ' of 2'], ['Decision', 'Coordinator review']], target: 'Dispatch' as const },
   ];
@@ -56,14 +58,28 @@ export function ReplayStudio({ bookings, scenario, hour, available, stats, compa
 
   const lines = posts.flatMap((post,p)=>supplies.map((supply,i)=>{
     const run=plan.lines[p+':'+i].committed;
-    const stock=hour<72 ? run.values[hour] : Math.max(0,run.values[71]-run.rate);
+    const stock=hour<72 ? run.values[hour] : Math.max(0,run.values[71]-run.rates[71]);
     return {post:post.name,p,i,supply,run,stock};
   }));
-  const log=[...events, ...bookings.flatMap(load => [
-    { hour: load.departure, name: load.vehicle+' departed for '+posts[load.post].name },
-    { hour: load.arrival, name: load.vehicle+' delivered to '+posts[load.post].name },
-    { hour: load.returns, name: load.vehicle+' returned to the depot' },
-  ]).filter(event => event.hour <= 72)];
+  const log=[...events, ...reports.map(report => ({hour: report.hour,
+    name: `${reportNames[report.kind]} · ${report.target} · ${reportApplies(report) ? report.source : 'review only'}`})),
+    ...bookings.flatMap(load => {
+      const issue = plan.bookingIssues[load.id];
+      if (load.progress) {
+        const {departed, delivered, returned} = load.progress;
+        return [
+          {hour:departed,name:load.vehicle+' departed for '+posts[load.post].name},
+          ...(delivered === undefined ? [] : [{hour:delivered,name:load.vehicle+' delivery confirmed'}]),
+          ...(returned === undefined ? [] : [{hour:returned,name:load.vehicle+' return confirmed'}]),
+          ...(issue ? [{hour:load.hour,name:load.vehicle+' booking needs review'}] : []),
+        ];
+      }
+      return issue ? [{ hour: load.hour, name: load.vehicle + ' booking needs review' }] : [
+        { hour: load.departure, name: load.vehicle+' departed for '+posts[load.post].name },
+        { hour: load.arrival, name: load.vehicle+' delivered to '+posts[load.post].name },
+        { hour: load.returns, name: load.vehicle+' returned to the depot' },
+      ];
+    }).filter(event => event.hour <= 72)];
   for(const line of lines){
     const {post,supply,run}=line;
     if(run.first!==null) log.push({hour:run.first,name:post+' · '+supply.name+' demand exceeds stock'});

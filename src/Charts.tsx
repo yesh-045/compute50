@@ -1,5 +1,5 @@
 import { useMemo, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { posts, supplies, usePlan, type Scenario } from './model';
+import { isShort, posts, supplies, usePlan, type Scenario } from './model';
 
 type ChartProps = { post: number; item: number; scenario: Scenario; hour: number; select: (post: number, item: number) => void };
 
@@ -10,7 +10,7 @@ export function CoverageMatrix({post,item,hour,select}: ChartProps) {
   const lines=useMemo(()=>posts.flatMap((site,p)=>supplies.map((supply,i)=>{
     const { optimized: base, optimizedSurge: stress } = plan.lines[p+':'+i];
     const windows=Array.from({length:12},(_,w)=>{
-      const passes=(run:typeof base)=>run.values.slice(w*6,w*6+6).every(stock=>stock+1e-6>=run.rate);
+      const passes=(run:typeof base)=>run.values.slice(w*6,w*6+6).every((_, index)=>!isShort(run,w*6+index));
       return !passes(base)?'short':!passes(stress)?'surge':'covered';
     });
     return {site,p,supply,i,windows};
@@ -54,7 +54,7 @@ export function StockForecastDots({ post, item, hour }: ChartProps) {
       <div>
         <h2>Stock over time</h2>
         <p className="figure"><span>{Number(stock.toFixed(1))}</span><small>{unit} at H{cursor}</small></p>
-        <p className="viz-sub">{posts[post].name} · {supplies[item].name} · Routine plan · {Number(forecast.rate.toFixed(1))} {unit}/h{forecast.first !== null ? ' · empty ' + 'H' + String(forecast.first).padStart(2, '0') : ''}</p>
+        <p className="viz-sub">{posts[post].name} · {supplies[item].name} · Routine plan · {Number(forecast.rates[Math.min(hour,71)].toFixed(1))} {unit}/h{forecast.first !== null ? ' · empty ' + 'H' + String(forecast.first).padStart(2, '0') : ''}</p>
       </div>
       <div className="switch" role="group" aria-label="Demand case">
         <button type="button" aria-pressed={!surge} onClick={() => setSurge(false)}>Typical</button>

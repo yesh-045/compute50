@@ -46,6 +46,18 @@ class SupplyLine:
     destination: str
     item: str
     inventory: Post
+    counts: tuple[tuple[int, int], ...] = ()
+    rate_changes: tuple[tuple[int, int], ...] = ()
+
+    def demand_by_hour(self, snapshot: Snapshot) -> tuple[int, ...]:
+        rate = hourly_demand(self.inventory, snapshot)
+        changes = dict(self.rate_changes)
+        rates = []
+        for hour in range(snapshot.horizon):
+            if hour in changes:
+                rate = (changes[hour] * snapshot.demand_percent + 50) // 100
+            rates.append(rate)
+        return tuple(rates)
 
 
 @dataclass(frozen=True)
@@ -112,12 +124,13 @@ def optimize_loads(snapshot: Snapshot, trips: tuple[Trip, ...], lines: tuple[Sup
     for line in lines:
         post = line.inventory
         key = (line.destination, line.item)
-        demand = hourly_demand(post, snapshot)
         confirmed = confirmed_arrivals(post)
-        stock_limit = post.stock + depot_stock[line.item] * payload_per_unit + sum(confirmed.values())
+        counts = dict(line.counts)
+        stock_limit = (max((post.stock, *counts.values())) + depot_stock[line.item] * payload_per_unit
+                       + sum(confirmed.values()))
         stock = post.stock
-        for hour in range(snapshot.horizon):
-            available = stock + confirmed[hour] + payload_per_unit * sum(scheduled_arrivals[*key, hour])
+        for hour, demand in enumerate(line.demand_by_hour(snapshot)):
+            available = counts.get(hour, stock) + confirmed[hour] + payload_per_unit * sum(scheduled_arrivals[*key, hour])
             remaining = model.new_int_var(0, stock_limit, f"stock_{*key, hour}")
             unmet = model.new_int_var(0, demand, f"shortage_{*key, hour}")
             model.add_max_equality(unmet, [0, demand - available])

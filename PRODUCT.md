@@ -8,7 +8,7 @@ web
 
 ## Users
 
-Depot coordinators supplying remote posts in Arunachal Pradesh. They choose which shipments to send early when rain, demand, and a shared fleet of two trucks change the plan.
+Depot coordinators, delivery drivers, and fleet dispatchers supplying simulated remote posts in Arunachal Pradesh. Coordinators choose which shipments to send, drivers record shipment milestones and incidents, and fleet dispatchers manage driver assignments and follow up on exceptions.
 
 ## Product Purpose
 
@@ -20,11 +20,11 @@ A 72-hour replay: stock on hand, a typical rate and a surge rate, inbound loads,
 
 ## Operating Context
 
-Posts are Foothill in Papum Pare, Valley in Lower Subansiri, and Ridge in West Kameng. The depot sits near Itanagar. Scenarios are Normal, Forecast closure, Demand surge, and Late field report. Decisions stay in the session.
+Posts are Foothill in Papum Pare, Valley in Lower Subansiri, and Ridge in West Kameng. The depot sits near Itanagar. Scenarios are Normal, Forecast closure, Demand surge, and Late field report. Field reports and decisions persist in the current browser.
 
 ## Capabilities and Constraints
 
-The desk uses the Compute50 Python forecasting, routing and dispatch engine through `/api/planning/desk`. The map uses OpenFreeMap and shows illustrative corridors. The dashboard uses synthetic inputs, and approvals stay in the browser session. The equipment-telemetry slide in CATHACK.pdf is a different system and is not part of this desk.
+The desk uses the Compute50 Python forecasting, routing and dispatch engine through `/api/planning/desk`. The map uses OpenFreeMap and shows illustrative corridors. Field reports update the simulation. Open-Meteo rainfall is shown as regional context, while road access follows explicit report windows. The equipment-telemetry slide in CATHACK.pdf is a different system and is not part of this desk.
 
 ## Brand Commitments
 

@@ -43,12 +43,15 @@ def confirmed_arrivals(post: Post) -> Counter[int]:
     return arrivals
 
 
-def project_inventory(stock: int, demand: int, arrivals: dict[int, int], hours: int):
+def project_inventory(stock: int, demand: int | tuple[int, ...], arrivals: dict[int, int],
+                      hours: int, *, counts: dict[int, int] | None = None):
     projection = []
+    counts = counts or {}
     for hour in range(hours):
-        available = stock + arrivals.get(hour, 0)
-        stock = max(0, available - demand)
-        projection.append(InventoryHour(hour, stock, max(0, demand - available)))
+        rate = demand if isinstance(demand, int) else demand[hour]
+        available = counts.get(hour, stock) + arrivals.get(hour, 0)
+        stock = max(0, available - rate)
+        projection.append(InventoryHour(hour, stock, max(0, rate - available)))
     return tuple(projection)
 
 

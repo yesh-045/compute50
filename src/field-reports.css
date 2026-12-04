@@ -1,0 +1,19 @@
+.field-workspace { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.field-panel { padding: 20px; }
+.field-panel h2 { margin: 0 0 12px; }
+.field-panel p { margin: 0 0 16px; font-size: .875rem; line-height: 1.5; }
+.field-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.field-form label { display: grid; align-content: start; gap: 5px; font-size: .875rem; }
+.field-form input, .field-form select, .field-weather select { min-width: 0; width: 100%; padding: 8px; border: 1px solid #bfc7d2; border-radius: 7px; color: inherit; background: #fff; font: inherit; }
+.field-actions { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.field-check { display: flex; align-items: baseline; gap: 7px; margin-bottom: 6px; }
+.field-weather { align-items: end; margin-bottom: 16px; }
+.field-weather label { font-size: .875rem; }
+.field-weather select { display: block; margin-top: 5px; }
+.field-forecast { margin-bottom: 16px; }
+.field-log { list-style: none; margin: 0; padding: 0; }
+.field-log li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-block: 12px; border-top: 1px solid #d9dfe6; }
+.field-log div, .field-log small { display: block; overflow-wrap: anywhere; }
+.field-log small { margin-top: 4px; }
+@media (max-width: 850px) { .field-workspace { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 480px) { .field-form { grid-template-columns: minmax(0, 1fr); } }

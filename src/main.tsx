@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import {
   ArrowUpRight, Bandage, Bell, CalendarRange, ChartColumn, CloudRain, Download, Droplets, Lock,
   Map as MapIcon, MoreHorizontal, Mountain, Package, PanelLeft, Plus, Radio, Search, Settings2, Tent, UserRound, Waves,
-  SlidersHorizontal, Truck, Warehouse,
+  SlidersHorizontal, Truck, Warehouse, TriangleAlert,
 } from 'lucide-react';
 import { OperationsSection } from './Operations';
 import { AnalyticsWorkspace } from './AnalyticsWorkspace';
@@ -13,13 +13,34 @@ import { ReplayStudio } from './ReplayStudio';
 import { ShipmentsWorkspace } from './ShipmentsWorkspace';
 import { RoutesWorkspace } from './RoutesWorkspace';
 import { CoverageMatrix, CurveChart, StockForecastDots } from './Charts';
-import { findLoad, PlanningContext, posts, requestPlan, scenarios, supplies, type Approved, type Decision, type DeskPlan, type Projection, type RecordEntry, type Scenario } from './model';
+import { findLoad, isShort, PlanningContext, posts, requestPlan, roadState, scenarios, supplies, truckUnavailable, type Approved, type Decision, type DeskPlan, type FieldReport, type Projection, type RecordEntry, type Scenario, type TripProgress } from './model';
+import { FieldReportsWorkspace, reportApplies, reportNames } from './FieldReportsWorkspace';
+import { DeliveryCompany } from './DeliveryCompany';
+import { DeliveryDriver } from './DeliveryDriver';
+import { IncidentReports, type IncidentAction, type IncidentDraft } from './IncidentReports';
+import { incidentKinds, type Drivers, type Incident, type Truck as FleetTruck } from './deliveryOperations';
+import './field-reports.css';
+import './delivery-operations.css';
 import './style.css';
 
-type Page = 'Overview' | 'Alerts' | 'Replay' | 'Dispatch' | 'Routes' | 'Shipments' | 'Analysis' | 'Posts' | 'Depot';
+type Page = 'Overview' | 'Alerts' | 'Replay' | 'Dispatch' | 'Routes' | 'Shipments' | 'Analysis' | 'Posts' | 'Depot' | 'Field reports' | 'Driver' | 'Delivery company' | 'Incidents';
+const workspaceLinks = { Driver: '#driver', 'Delivery company': '#delivery-company', Incidents: '#incidents' } as const;
+function linkedPage(): Page {
+  return (Object.keys(workspaceLinks) as (keyof typeof workspaceLinks)[]).find(page => workspaceLinks[page] === location.hash) ?? 'Overview';
+}
 
 const stamp = (hour: number | null) => hour === null ? '—' : 'H' + String(hour).padStart(2, '0');
 const num = (value: number) => Number(value.toFixed(1)).toString();
+const storageKey = 'compute50.workspace.v1';
+type Workspace = { scenario: Scenario; hour: number; bookings: Approved[]; reports: FieldReport[];
+                   escalations: Record<string, RecordEntry>; protectSurge: boolean; drivers?: Drivers; incidents?: Incident[] };
+
+function readWorkspace(): Partial<Workspace> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey) ?? 'null');
+    return saved && scenarios.includes(saved.scenario) ? saved : {};
+  } catch { return {}; }
+}
 
 function tally(rows: Row[]) {
   const gaps = rows.filter((line) => line.routine.hours > 0);
@@ -122,9 +143,10 @@ function MetricSegments({ count, total, tone, label }: { count: number; total: n
 }
 
 function App() {
-  const [page, setPage] = useState<Page>('Overview');
-  const [scenario, setScenario] = useState<Scenario>('Forecast closure');
-  const [hour, setHour] = useState(0);
+  const [saved] = useState(readWorkspace);
+  const [page, setPage] = useState<Page>(linkedPage);
+  const [scenario, setScenario] = useState<Scenario>(saved.scenario ?? 'Forecast closure');
+  const [hour, setHour] = useState(saved.hour ?? 0);
   const [post, setPost] = useState(0);
   const [item, setItem] = useState(0);
   const [postFilter, setPostFilter] = useState('all');
@@ -134,31 +156,62 @@ function App() {
   const [query, setQuery] = useState('');
   const [menu, setMenu] = useState(false);
   const [mapFocus, setMapFocus] = useState(false);
-  const [bookings, setBookings] = useState<Approved[]>([]);
-  const [escalations, setEscalations] = useState<Record<string, RecordEntry>>({});
-  const [response, setResponse] = useState<{ scenario: Scenario; hour: number; bookings: Approved[]; plan: DeskPlan }>();
+  const [bookings, setBookings] = useState<Approved[]>(saved.bookings ?? []);
+  const [escalations, setEscalations] = useState<Record<string, RecordEntry>>(saved.escalations ?? {});
+  const [reports, setReports] = useState<FieldReport[]>(saved.reports ?? []);
+  const [protectSurge, setProtectSurge] = useState(saved.protectSurge ?? false);
+  const [drivers, setDrivers] = useState<Drivers>(saved.drivers ?? {});
+  const [incidents, setIncidents] = useState<Incident[]>(saved.incidents ?? []);
+  const [incidentDraft, setIncidentDraft] = useState<IncidentDraft>({});
+  const [response, setResponse] = useState<{ scenario: Scenario; hour: number; bookings: Approved[];
+    reports: FieldReport[]; protectSurge: boolean; plan: DeskPlan }>();
   const [planError, setPlanError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const [feedback, setFeedback] = useState('');
   const [seenAlerts, setSeenAlerts] = useState<Set<string>>(() => new Set());
-  const solveHour = page === 'Replay' || page === 'Shipments' ? 0 : hour;
+  const solveHour = page === 'Replay' || (page === 'Shipments' && !bookings.some(load => load.progress)) ? 0 : hour;
 
-  const navigate = (next: Page) => { setMapFocus(false); setPage(next); setMobile(false); setFeedback(''); setMenu(false); };
+  const navigate = (next: Page) => {
+    const hash = workspaceLinks[next as keyof typeof workspaceLinks] ?? '';
+    if (location.hash !== hash) history.pushState(null, '', hash || location.pathname + location.search);
+    setMapFocus(false); setPage(next); setMobile(false); setFeedback(''); setMenu(false);
+  };
   const select = (p: number, i: number) => { setPost(p); setItem(i); setPostFilter(String(p)); setFeedback(''); };
+  const resetWorkspace = () => { setHour(0); setBookings([]); setReports([]); setEscalations({}); setProtectSurge(false); setDrivers({}); setIncidents([]); setFeedback(''); setSeenAlerts(new Set()); };
+
+  useEffect(() => {
+    try { localStorage.setItem(storageKey, JSON.stringify({ scenario, hour, bookings, reports, escalations, protectSurge, drivers, incidents } satisfies Workspace)); }
+    catch { /* The current tab can still run the simulation. */ }
+  }, [scenario, hour, bookings, reports, escalations, protectSurge, drivers, incidents]);
+
+  useEffect(() => {
+    const onLink = () => { setPage(linkedPage()); setMobile(false); };
+    const sync = (event: StorageEvent) => {
+      if (event.key !== storageKey || !event.newValue) return;
+      const next = readWorkspace();
+      if (next.scenario === undefined) return;
+      setScenario(next.scenario); setHour(next.hour ?? 0); setBookings(next.bookings ?? []);
+      setEscalations(next.escalations ?? {}); setReports(next.reports ?? []); setProtectSurge(next.protectSurge ?? false);
+      setDrivers(next.drivers ?? {}); setIncidents(next.incidents ?? []);
+    };
+    window.addEventListener('hashchange', onLink);
+    window.addEventListener('storage', sync);
+    return () => { window.removeEventListener('hashchange', onLink); window.removeEventListener('storage', sync); };
+  }, []);
   useEffect(() => {
     const controller = new AbortController();
     setPlanError('');
     const timer = window.setTimeout(() => {
-      requestPlan(scenario, solveHour, bookings, controller.signal)
+      requestPlan(scenario, solveHour, bookings, reports, protectSurge, controller.signal)
         .then((plan) => {
-          if (!controller.signal.aborted) setResponse({ scenario, hour: solveHour, bookings, plan });
+          if (!controller.signal.aborted) setResponse({ scenario, hour: solveHour, bookings, reports, protectSurge, plan });
         })
         .catch((error: unknown) => {
           if (!controller.signal.aborted) setPlanError(error instanceof Error ? error.message : 'Dispatch plan unavailable.');
         });
     }, 180);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [scenario, solveHour, bookings, attempt]);
+  }, [scenario, solveHour, bookings, reports, protectSurge, attempt]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -176,9 +229,11 @@ function App() {
   if (!plan || !response) return <main className="workspace workspace-operations"><section className="card data-block" aria-live="polite">
     <h1>Monsoon Ready</h1><p>{planError || 'Generating the dispatch plan…'}</p>
     {planError && <button className="btn" onClick={() => setAttempt(attempt + 1)}>Retry planning</button>}
+    {planError && <button className="btn" onClick={resetWorkspace}>Reset saved workspace</button>}
   </section></main>;
 
-  const updating = response.hour !== solveHour || response.bookings !== bookings;
+  const updating = response.hour !== solveHour || response.bookings !== bookings || response.reports !== reports
+    || response.protectSurge !== protectSurge;
   const records = { ...escalations };
   const shipmentRecords = { ...escalations };
   for (const load of bookings) {
@@ -186,7 +241,8 @@ function App() {
       const quantity = load.quantities[id];
       if (!quantity) return;
       const key = load.post + ':' + index;
-      const entry = { decision: load.decision, hour: load.hour, arrival: load.arrival, load, quantity };
+      const entry = { decision: load.decision, hour: load.hour, arrival: load.progress?.delivered ?? load.arrival,
+                      load, quantity: load.progress?.received?.[id] ?? quantity };
       shipmentRecords[key + ':' + load.id] = entry;
       records[key] ??= entry;
     });
@@ -194,10 +250,10 @@ function App() {
   const rows = makeRows(plan, records);
   const visible = rows.filter((row) => (postFilter === 'all' || String(row.p) === postFilter) && (!attention || (row.surge.hours > 0 && !row.entry)));
   const pending = rows.filter((row) => row.surge.hours > 0 && !row.entry);
-  const available = 2 - bookings.filter((load) => load.departure <= hour && hour < load.returns).length;
+  const available = Object.keys(plan.fleetWindows).filter(truck => !truckUnavailable(plan, bookings, truck, hour)).length;
   const current = records[post + ':' + item];
-  const completed = bookings.filter(({ arrival }) => arrival <= hour).length;
-  const routeClosed = scenario === 'Forecast closure' && hour >= 12 && hour < 60;
+  const completed = bookings.filter(({ id, arrival, progress }) => progress ? progress.delivered !== undefined && progress.delivered <= hour
+    : arrival <= hour && !plan.bookingIssues[id]?.arrivalAtRisk).length;
   const earlyPlan = plan.lines[post + ':' + item].optimized;
   const normalPlan = plan.lines[post + ':' + item].routine;
   const proposedLoad = findLoad(plan.optimized, post, item);
@@ -234,16 +290,47 @@ function App() {
     setFeedback('');
   }
 
+  function updateProgress(id: string, progress: TripProgress) {
+    if (updating || planError) return;
+    setBookings(bookings.map(load => load.id === id ? { ...load, progress } : load));
+    setHour(Math.min(72,Math.max(hour, progress.returned ?? progress.delivered ?? progress.departed)));
+  }
+
+  function incidentAction(id: string, action: IncidentAction) {
+    const incident = incidents.find(entry => entry.id === id);
+    if (!incident || incident.status === 'Resolved' || (updating && action !== 'review')) return;
+    const restriction = incident.kind === 'road' ? 'closed' : incident.kind === 'vehicle' && incident.truck ? 'unavailable' : undefined;
+    const target = incident.kind === 'road' ? posts[incident.post].name : incident.truck;
+    const reportSource = `Incident ${id}`;
+    let report: FieldReport | undefined;
+    if (action === 'restrict' && restriction && target && !incident.restriction) {
+      report = {kind: restriction, target, hour: incident.hour, evidence:'verified', source:reportSource};
+    } else if (action === 'resolve' && incident.restriction && target) {
+      const end = Math.max(hour, incident.hour);
+      setReports(reports.flatMap(entry => entry.source !== reportSource ? [entry]
+        : end > entry.hour ? [{ ...entry, until:end }] : []));
+    }
+    if (report && reports.length >= 48) { setFeedback('Retract a field report to make room before changing this restriction.'); return; }
+    if (report) setReports([...reports, report]);
+    setIncidents(incidents.map(entry => entry.id === id ? { ...entry,
+      status: action === 'resolve' ? 'Resolved' : 'In review',
+      restriction: action === 'restrict' && report ? restriction : entry.restriction } : entry));
+  }
+
   const groups: { label: string; items: { id: Page; icon: typeof Bell; badge?: number }[] }[] = [
     { label: 'Essentials', items: [
       { id: 'Overview', icon: ChartColumn },
       { id: 'Alerts', icon: Bell, badge: pending.length || undefined },
+      { id: 'Field reports', icon: Radio },
       { id: 'Replay', icon: Radio },
     ] },
     { label: 'Work', items: [
       { id: 'Dispatch', icon: Package },
       { id: 'Routes', icon: MapIcon },
       { id: 'Shipments', icon: Truck },
+      { id: 'Driver', icon: Truck },
+      { id: 'Delivery company', icon: Warehouse },
+      { id: 'Incidents', icon: TriangleAlert, badge: incidents.filter(entry => entry.status !== 'Resolved').length || undefined },
     ] },
     { label: 'Measure', items: [{ id: 'Analysis', icon: ChartColumn }] },
     { label: 'Account', items: [
@@ -275,8 +362,8 @@ function App() {
 
   const actions = <div className="page-head-actions">
     <button className="menu-btn btn" aria-label="Open navigation" onClick={() => setMobile(true)}><PanelLeft size={16} strokeWidth={1.75} /></button>
-    {page !== 'Analysis' && <button className="btn" onClick={() => downloadQueue(visible)}><Download size={14} strokeWidth={1.75} /> Export</button>}
-    <button className="btn blue" onClick={() => navigate('Replay')}><Plus size={14} strokeWidth={1.75} /> Run scenario</button>
+    {!(page in workspaceLinks) && page !== 'Analysis' && page !== 'Field reports' && <button className="btn" onClick={() => downloadQueue(visible)}><Download size={14} strokeWidth={1.75} /> Export</button>}
+    {!(page in workspaceLinks) && <button className="btn blue" onClick={() => navigate('Replay')}><Plus size={14} strokeWidth={1.75} /> Run scenario</button>}
   </div>;
 
   function head(title: string, extra?: ReactNode) {
@@ -291,16 +378,32 @@ function App() {
   const routeFor = (p: number) => { setPost(p); navigate('Routes'); setMapFocus(true); };
   const alertLines = open.filter((line) => !line.entry);
   const inbox: OperationsAlert[] = [];
-  if (scenario === 'Forecast closure' && hour < 60) {
-    inbox.push({
-      id: routeClosed ? 'foothill-closure' : 'foothill-forecast',
-      category: 'Access', severity: routeClosed ? 'Critical' : 'Watch',
-      title: routeClosed ? 'Foothill access closed' : 'Foothill closure forecast',
-      detail: routeClosed ? 'The Foothill access road reopens at H60 in this simulation.' : 'An early truck needs to clear Foothill’s access road in both directions before H12.',
-      timing: routeClosed ? 'Closure confirmed H12' : 'Closure window H12–H60',
-      action: { label: 'View route', run: () => routeFor(0) },
-    });
+  for (const incident of incidents) {
+    if (incident.status === 'Resolved') continue;
+    inbox.push({id:'incident:' + incident.id, category:'Field reports', severity:incident.severity === 'Urgent' ? 'Critical' : 'Watch',
+      title:incidentKinds[incident.kind] + ' · ' + posts[incident.post].name, detail:incident.description, timing:stamp(incident.hour),
+      action:{label:'Review incident',run:() => navigate('Incidents')}});
   }
+  for (const [p, site] of posts.entries()) {
+    const window = plan.roadWindows[p].find(window => window.end > hour && window.start < 72);
+    if (!window) continue;
+    const closed = window.start <= hour;
+    inbox.push({ id: `access:${p}:${window.start}:${window.end}:${closed}`, category: 'Access', severity: closed ? 'Critical' : 'Watch',
+      title: site.name + (closed ? ' access closed' : ' closure ahead'),
+      detail: 'The planner checks both directions of the access road against this restriction.',
+      timing: `${stamp(window.start)}–${stamp(window.end)}`, action: { label: 'View route', run: () => routeFor(p) } });
+  }
+  for (const load of bookings) {
+    const issue = plan.bookingIssues[load.id];
+    if (issue) inbox.push({ id: 'at-risk:' + load.id, category: 'Shipments', severity: 'Critical',
+      title: load.vehicle + ' needs review', detail: issue.reason,
+      timing: 'Booked for ' + stamp(load.departure), action: { label: 'Review shipment', run: () => navigate('Shipments') } });
+  }
+  reports.forEach((report, index) => {
+    if (!reportApplies(report)) inbox.push({ id: 'report:' + index + ':' + report.source, category: 'Field reports', severity: 'Watch',
+      title: reportNames[report.kind] + ' needs verification', detail: report.target + ' · ' + report.source,
+      timing: stamp(report.hour), action: { label: 'View report log', run: () => navigate('Field reports') } });
+  });
   for (const line of alertLines) {
     const routineGap = line.routine.hours > 0;
     const first = routineGap ? line.routine.first : line.surge.first;
@@ -319,7 +422,7 @@ function App() {
     if (!rows.some((line) => line.p === p && line.routine.stale) || (postFilter !== 'all' && Number(postFilter) !== p)) continue;
     inbox.push({ id: 'count:' + p, category: 'Field reports', severity: 'Watch', title: site.name + ' stock count is stale',
       detail: 'Verify the count before relying on the stockout estimate.',
-      timing: 'Late field report scenario', action: { label: 'View post inventory', run: () => { setPost(p); navigate('Posts'); } } });
+      timing: 'Count freshness', action: { label: 'Record stock count', run: () => navigate('Field reports') } });
   }
   for (const line of briefs) {
     if ((postFilter !== 'all' && Number(postFilter) !== line.p) || !line.entry) continue;
@@ -358,7 +461,7 @@ function App() {
           <span className="user-copy"><strong>Itanagar desk</strong><small>Duty coordinator</small></span>
           <button className="icon-btn" aria-label="Desk menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><MoreHorizontal size={16} /></button>
           {menu && <div className="user-menu">
-            <button type="button" onClick={() => { chooseScenario(scenario); setMenu(false); }}>Reset this replay</button>
+            <button type="button" onClick={() => { resetWorkspace(); setMenu(false); }}>Reset workspace</button>
           </div>}
         </div>
       </div>
@@ -367,8 +470,7 @@ function App() {
       {(updating || planError) && <p className="notice" role="status">{planError || 'Updating dispatch plan…'} {planError && <button className="btn" onClick={() => setAttempt(attempt + 1)}>Retry</button>}</p>}
       {page === 'Overview' && <>
         {head('Overview', filters)}
-        {routeClosed && <p className="notice"><i /> Foothill access is closed until H60.</p>}
-        {scenario === 'Forecast closure' && hour < 12 && <p className="notice watch"><i /> Foothill may close at H12. The road is open in this hour.</p>}
+        {bookings.some(load => plan.bookingIssues[load.id]) && <p className="notice" role="status"><i /> An approved shipment needs review. <button className="btn" onClick={() => navigate('Shipments')}>Review shipments</button></p>}
         <div className="lead-grid">
           <article className="card">
             <div className="lead-top"><span className="ico tan"><Package size={15} strokeWidth={1.75} /></span><h2>Dispatches awaiting</h2></div>
@@ -393,7 +495,7 @@ function App() {
           </article>
         </div>
         <div className="block">
-          <div className="section-label"><h2>Performance</h2></div><p className="viz-note">The optimized plan leaves {optimizedHours} uncovered post–item hours over 72 hours. The cards below show routine dispatch.</p>
+          <div className="section-label"><h2>Performance</h2></div><p className="viz-note">The optimized plan leaves {optimizedHours} uncovered post–item hours under scenario demand. {plan.protectedSurge && 'The planner prioritized surge demand. '}The cards below show routine dispatch.</p>
           <div className="stat-grid">
             <article className="card stat">
               <div className="stat-top"><span className="ico blue"><ChartColumn size={15} strokeWidth={1.75} /></span><h2>Hours uncovered</h2></div>
@@ -427,7 +529,7 @@ function App() {
           </section>
           <div className="ops-columns">
             <OperationsSection title="Route watch" description="Access conditions at the current replay hour." icon={MapIcon}>
-              {posts.map((site, index) => <button className="ops-list-row" key={site.name} onClick={()=>routeFor(index)}><span className="who"><PostMark post={index}/><span><strong>{site.name}</strong><small>{site.area}</small></span></span><span className={'tag-call ' + (index===0 && routeClosed ? 'stop' : index===0 && scenario==='Forecast closure' && hour<12 ? 'wait' : 'go')}><i/>{index===0 && routeClosed ? 'Closed' : index===0 && scenario==='Forecast closure' && hour<12 ? 'Closure watch' : 'Open'}</span><ArrowUpRight size={14}/></button>)}
+              {posts.map((site, index) => { const state = roadState(plan, index, hour); return <button className="ops-list-row" key={site.name} onClick={()=>routeFor(index)}><span className="who"><PostMark post={index}/><span><strong>{site.name}</strong><small>{site.area}</small></span></span><span className={'tag-call ' + (state === 'Closed' ? 'stop' : state === 'Closure watch' ? 'wait' : 'go')}><i/>{state}</span><ArrowUpRight size={14}/></button>; })}
             </OperationsSection>
             <OperationsSection title="Shipment snapshot" description="Coordinator decisions recorded in this replay." icon={Truck} action={{label:'Open shipments',run:()=>navigate('Shipments')}}>
               <dl className="ops-facts"><div><dt>Approved</dt><dd>{approved}</dd></div><div><dt>Arrived by this hour</dt><dd>{completed}</dd></div><div><dt>Escalated</dt><dd>{escalated}</dd></div></dl>
@@ -435,6 +537,23 @@ function App() {
           </div>
         </div>
       </>}
+
+      {page === 'Field reports' && <>{head('Field reports')}<FieldReportsWorkspace hour={hour} reports={reports}
+        onAdd={report => setReports([...reports, report])} onRemove={index => setReports(reports.filter((_, i) => i !== index))}
+        pending={updating && !planError} protectSurge={protectSurge} setProtectSurge={setProtectSurge}/></>}
+
+      {page === 'Driver' && <>{head('Driver')}<DeliveryDriver bookings={bookings} drivers={drivers} hour={hour} pending={updating || !!planError}
+        update={updateProgress} route={routeFor} dispatch={() => navigate('Dispatch')} report={(load, truck) => {
+          setIncidentDraft({ bookingId:load?.id, truck:(load?.vehicle as FleetTruck | undefined) ?? truck }); navigate('Incidents');
+        }}/></>}
+
+      {page === 'Delivery company' && <>{head('Delivery company')}<DeliveryCompany bookings={bookings} drivers={drivers} incidents={incidents} hour={hour}
+        assign={(truck, driver) => setDrivers({...drivers,[truck]:driver})} dispatch={() => navigate('Dispatch')}
+        reviewIncidents={() => navigate('Incidents')} shipments={() => navigate('Shipments')}/></>}
+
+      {page === 'Incidents' && <>{head('Incidents')}{feedback && <p className="notice" role="status">{feedback}</p>}
+        <IncidentReports draft={incidentDraft} hour={hour} incidents={incidents} bookings={bookings} drivers={drivers}
+          pending={updating || !!planError} add={incident => setIncidents([incident,...incidents])} act={incidentAction}/></>}
 
       {page === 'Alerts' && <>
         {head('Alerts', filters)}
@@ -453,7 +572,7 @@ function App() {
             const comparison = plan.comparisons[name];
             return [name, { ...comparison, first: stamp(comparison.first) }];
           })) as Parameters<typeof ReplayStudio>[0]['comparisons'];
-          return <ReplayStudio bookings={bookings} scenario={scenario} hour={hour} available={available} stats={comparisons[scenario]} comparisons={comparisons}
+          return <ReplayStudio bookings={bookings} reports={reports} scenario={scenario} hour={hour} available={available} stats={comparisons[scenario]} comparisons={comparisons}
             setHour={setHour} choose={chooseScenario} reset={() => chooseScenario(scenario)} open={navigate}/>;
         })()}
       </>}
@@ -466,7 +585,7 @@ function App() {
           <article className="room-detail"><small>{posts[post].area} / {posts[post].name}</small><h2>{supplies[item].name}</h2>
           <div className="room-meta">{proposedLoad && <><span>{proposedLoad.vehicle} · {stamp(proposedLoad.departure)}–{stamp(proposedLoad.returns)}</span><span>{Object.entries(proposedLoad.quantities).map(([id, quantity]) => { const supply = supplies.find((row) => row.id === id)!; return quantity + ' ' + supply.unit + ' ' + supply.name.toLowerCase(); }).join(' · ')}</span></>}<button className="link" onClick={()=>{navigate('Routes');setMapFocus(true);}}>View route <ArrowUpRight size={13}/></button></div>
           <h3>Projected stock availability</h3><div className="room-scale"><span>H00</span><span>H36</span><span>H72</span></div>
-          {([['Optimized',earlyPlan],['Routine',normalPlan]] as const).map(([label,plan])=><div className="room-track" key={label}><b>{label}</b><div aria-label={label+' plan: '+plan.hours+' shortage hours'}>{plan.values.map((value,h)=><i key={h} data-short={value+1e-6<plan.rate} title={stamp(h)+' · '+num(value)+' '+supplies[item].unit}/>)}</div></div>)}
+          {([['Optimized',earlyPlan],['Routine',normalPlan]] as const).map(([label,plan])=><div className="room-track" key={label}><b>{label}</b><div aria-label={label+' plan: '+plan.hours+' shortage hours'}>{plan.values.map((value,h)=><i key={h} data-short={isShort(plan,h)} title={stamp(h)+' · '+num(value)+' '+supplies[item].unit}/>)}</div></div>)}
           <p className="room-caption">Green covers hourly demand. Amber marks a shortfall.</p>
           <table className="room-table"><thead><tr><th>Plan</th><th>First arrival</th><th>Shortfall</th><th>Unmet demand</th></tr></thead><tbody>{([['Optimized',earlyPlan],['Routine',normalPlan]] as const).map(([name,plan])=><tr key={name}><th>{name}</th><td>{stamp(plan.arrival)}</td><td>{plan.hours} h</td><td>{num(plan.unmet)} {supplies[item].unit}</td></tr>)}</tbody></table>
           <footer className="room-actions">{([['early','Approve optimized load'],['routine','Book routine load'],['escalated','Escalate']] as const).map(([decision,label])=><form key={decision} onSubmit={event=>approve(event,decision)}><button className={'btn '+(decision==='early'?'black':'')} disabled={updating || !!planError || (decision==='escalated' ? current?.decision === 'escalated' : !(decision==='early' ? proposedLoad : routineLoad))}>{label}</button></form>)}</footer>
@@ -481,7 +600,8 @@ function App() {
 
       {page === 'Shipments' && <>
         {head('Shipments')}
-        <ShipmentsWorkspace records={shipmentRecords} bookings={bookings} hour={hour} available={available} review={review} route={routeFor} openDispatch={() => navigate('Dispatch')} setHour={setHour}/>
+        <ShipmentsWorkspace records={shipmentRecords} bookings={bookings} hour={hour} available={available} review={review} route={routeFor} openDispatch={() => navigate('Dispatch')} setHour={setHour}
+          release={id => { if (!updating) setBookings(bookings.filter(load => load.id !== id || load.progress)); }}/>
       </>}
 
       {page === 'Analysis' && <>
@@ -502,7 +622,8 @@ function App() {
             const cover = Math.round(views.reduce((sum, view) => sum + (72 - view.hours), 0) / views.length / 72 * 100);
             const short = views.filter((view) => view.hours > 0).length;
             const lowest = views.reduce((best, view, i) => view.values[Math.min(71, hour)] < best.stock ? { i, stock: view.values[Math.min(71, hour)] } : best, { i: 0, stock: views[0].values[Math.min(71, hour)] });
-            const access = routeClosed && index === 0 ? 'Closed' : scenario === 'Forecast closure' && index === 0 ? 'Closes H12' : lines.some((line) => line.routine.stale) ? 'Stale count' : 'Open';
+            const state = roadState(plan, index, hour);
+            const access = state === 'Open' && lines.some(line => line.routine.stale) ? 'Stale count' : state;
             const SiteIcon = [Tent, Waves, Mountain][index];
             const ico = ['tan', 'blue', 'green'][index];
             return <article className={'card dash-post' + (post === index ? ' on' : '')} key={site.name} onClick={() => setPost(index)}>
@@ -532,7 +653,7 @@ function App() {
                   return <div className="supply-hit" key={line.i}>
                     <span className={'ico ' + ['tan', 'blue', 'green'][line.i]}><SupplyIcon size={14} strokeWidth={1.75} /></span>
                     <span>{line.supply.name === 'Drinking water' ? 'Water' : line.supply.name.replace(' kits', '')}</span>
-                    <b className={stock + 1e-6 < view.rate ? 'bad' : 'good'}>{num(stock)} {line.supply.unit}</b>
+                    <b className={isShort(view, Math.min(hour, 71)) ? 'bad' : 'good'}>{num(stock)} {line.supply.unit}</b>
                   </div>;
                 })}
               </div>
@@ -590,7 +711,7 @@ function App() {
             const views = supplies.map((_, i) => liveAt(p, i));
             let running = 0;
             const values = Array.from({ length: 72 }, (_, h) => {
-              running += views.filter((view) => view.values[h] + 1e-6 < view.rate).length;
+              running += views.filter(view => isShort(view, h)).length;
               return running;
             });
             const start = views.reduce<number | null>((soonest, view) => view.first === null ? soonest : soonest === null ? view.first : Math.min(soonest, view.first), null);
@@ -616,13 +737,15 @@ function App() {
                 const active = booked && booked.departure <= hour;
                 const title = load ? posts[load.post].name : 'Waiting at the depot';
                 const itemIndex = supplies.findIndex(({id}) => !!load?.quantities[id]);
-                const big = active ? stamp(booked.returns) : load ? stamp(load.departure) : 'Free';
-                const small = active ? 'back at depot' : load ? 'departs' : 'no load queued';
+                const unavailable = truckUnavailable(plan, bookings, truck, hour);
+                const issue = booked && plan.bookingIssues[booked.id];
+                const big = issue ? 'Review' : active ? stamp(booked.returns) : unavailable ? 'Unavailable' : load ? stamp(load.departure) : 'Free';
+                const small = issue ? 'approval on hold' : active ? 'back at depot' : load && !unavailable ? 'departs' : '';
                 const SiteIcon = [Tent, Waves, Mountain][load?.post ?? 0];
                 return <article className="card truck-card" key={truck}>
                   <div className="lead-top">
                     <span className={'ico ' + (active ? 'tan' : 'green')}><Truck size={16} strokeWidth={1.75} /></span>
-                    <span><h2>{truck}</h2><small>{active ? 'Out' : booked ? 'Booked' : proposed ? 'Proposed' : 'Idle'}</small></span>
+                    <span><h2>{truck}</h2><small>{issue ? 'Needs review' : active ? 'Out' : unavailable ? 'Unavailable' : booked ? 'Booked' : proposed ? 'Proposed' : 'Idle'}</small></span>
                   </div>
                   <div className="lead-body">
                     <div>
@@ -633,7 +756,7 @@ function App() {
                   </div>
                   <span className="hour-strip" style={{ ['--held' as string]: '#1c1c1f' }} aria-hidden="true">
                     {Array.from({ length: 72 }, (_, h) => {
-                      const busy = bookings.some((entry) => entry.vehicle === truck && entry.departure <= h && h < entry.returns);
+                      const busy = truckUnavailable(plan, bookings, truck, h);
                       const held = proposed && proposed.departure <= h && h < proposed.returns;
                       return <i key={h} className={busy ? 'busy' : held ? 'held' : 'free'} />;
                     })}
@@ -667,13 +790,13 @@ function App() {
                       hour={hour}
                       onHour={setHour}
                       label={supply.name + ' on hand across 72 hours. Drag to move the replay hour.'}
-                      series={live.map((view, p) => ({ id: posts[p].name, values: view.values, emphasis: p === worst.p || view.values.slice(hour).some((value) => value + 1e-6 < view.rate) }))}
+                      series={live.map((view, p) => ({ id: posts[p].name, values: view.values, emphasis: p === worst.p || view.values.some((_, h) => h >= hour && isShort(view, h)) }))}
                     />
                     <div className="supply-live">
                       {lines.map((line, p) => {
                         const view = live[p];
                         const stock = nowStock[p];
-                        const ahead = view.values.slice(hour).filter((value) => value + 1e-6 < view.rate).length;
+                        const ahead = view.values.filter((_, h) => h >= hour && isShort(view, h)).length;
                         const note = ahead === 0 ? 'Holds' : view.first !== null && view.first >= hour ? 'Empty ' + stamp(view.first) : ahead + 'h still short';
                         const SiteIcon = [Tent, Waves, Mountain][p];
                         return <button key={line.site.name} type="button" onClick={() => { select(p, index); navigate('Dispatch'); }}>

@@ -2,7 +2,7 @@ import { ArrowUpRight, ChevronRight, Clock3, Mountain, Route, Tent, Truck, Waves
 import { useState } from 'react';
 import './route-outlook.css';
 import { RouteMap } from './RouteMap';
-import { posts, supplies, usePlan, type RecordEntry, type Scenario } from './model';
+import { isShort, posts, roadState, supplies, usePlan, type RecordEntry, type Scenario } from './model';
 
 const postIcons = [Tent, Waves, Mountain];
 const stamp = (value: number | null) => value === null ? '—' : 'H' + String(value).padStart(2, '0');
@@ -13,15 +13,12 @@ export function RoutesWorkspace({ scenario, hour, selected, focus, select, revie
   records: Record<string, RecordEntry>; showShipments: () => void;
 }) {
   const plan = usePlan();
-  const foothillClosure = scenario === 'Forecast closure';
-  const statusFor = (post: number) => {
-    if (post !== 0 || !foothillClosure || hour >= 60) return 'Open';
-    return hour < 12 ? 'Closure watch' : 'Closed';
-  };
+  const statusFor = (post: number) => roadState(plan, post, hour);
   const site = posts[selected];
   const status = statusFor(selected);
   const SelectedIcon = postIcons[selected];
-  const affectedCorridor = selected === 0 && foothillClosure;
+  const windows = plan.roadWindows[selected];
+  const restriction = windows.find(window => window.end > hour && window.start < 72);
   const [surgeView,setSurgeView]=useState(false);
   const [probe,setProbe]=useState<number|null>(null);
   const inspected=probe ?? Math.min(71,hour);
@@ -36,11 +33,10 @@ export function RoutesWorkspace({ scenario, hour, selected, focus, select, revie
   const routine = plan.routine.find((load) => load.post === selected);
   const nextArrival = plan.nextArrival[selected];
   const availableArrival = nextArrival !== null && nextArrival < 72 && nextArrival >= hour ? stamp(nextArrival) : '—';
-  const implication = status === 'Closed'
-    ? 'Foothill’s access road reopens at H60 in this replay.'
-    : status === 'Closure watch'
-      ? 'The planner checks that the truck can clear the access road in both directions around the H12 closure.'
-      : status === 'Open' && selected === 0 && foothillClosure ? 'Foothill reopened at H60 in this replay.' : 'No active road restriction for this route in the replay.';
+  const implication = restriction
+    ? status === 'Closed' ? 'Access is closed until ' + stamp(restriction.end) + '.'
+      : `Access closes ${stamp(restriction.start)}–${stamp(restriction.end)}. Trucks must clear both crossings.`
+    : 'This route has no remaining closure in the simulation.';
 
   return <div className="routes-workspace">
     <div className="routes-grid">
@@ -75,16 +71,16 @@ export function RoutesWorkspace({ scenario, hour, selected, focus, select, revie
           const run=surgeView?exposure?.surge:exposure?.routine;
           return <div className="outlook-line" key={name}><strong>{name}</strong><div className="outlook-track">
             {Array.from({length:72},(_,t)=>{
-              const gap=run ? run.values[t]+1e-6<run.rate : affectedCorridor && t>=12 && t<60;
+              const gap=run ? isShort(run,t) : roadState(plan,selected,t)==='Closed';
               return <i key={t} data-gap={gap} data-road={row===0}/>;
             })}
             <span className="outlook-cursor" style={{left:((inspected+.5)/72*100)+'%'}}/>
             <input type="range" min={0} max={71} aria-label={'Inspect hour for '+name} aria-valuetext={stamp(inspected)} value={inspected} onChange={e=>setProbe(Number(e.target.value))}/>
-          </div><b>{run ? run.hours : affectedCorridor ? 48 : 0} h</b></div>;
+          </div><b>{run ? run.hours : windows.reduce((total, window) => total + Math.min(72, window.end) - window.start, 0)} h</b></div>;
         })}
         <div className="outlook-key"><span>Available</span><span>Road closed</span><span>Demand exceeds stock</span></div>
       </div><aside><header><strong>{stamp(inspected)} snapshot</strong>{probe!==null&&<button onClick={()=>setProbe(null)}>Follow replay</button>}</header>
-        <small>{affectedCorridor && inspected>=12 && inspected<60 ? 'Road closed until H60':'Road open'} · projected opening stock</small>
+        <small>{roadState(plan, selected, inspected)} · projected opening stock</small>
         {supplies.map((s,i)=>{const line=exposures.find(e=>e.index===i)!;const run=surgeView?line.surge:line.routine;return <button className="outlook-supply" key={s.name} onClick={()=>review(selected,i)} aria-label={'Review '+s.name+' dispatch'}><span>{s.name}</span><b>{Number(run.values[inspected].toFixed(1))} {s.unit}</b><ArrowUpRight size={13}/></button>})}
       </aside></div>
       {movements.length>0 && <footer><Truck size={15}/><span>{movements.map(({item,arrival,record})=>supplies[item].name+' · '+record.quantity+' '+supplies[item].unit+' · '+stamp(arrival)).join(' / ')}</span><button className="btn" onClick={showShipments}>Shipments</button></footer>}

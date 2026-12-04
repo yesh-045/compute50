@@ -2,7 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { Activity, ArrowDownToLine, ChartColumn, Grid2X2, Package, Truck } from 'lucide-react';
 import { OperationsMetrics, OperationsSection } from './Operations';
 import { CurveChart } from './Charts';
-import { posts, supplies, type Projection } from './model';
+import { isShort, posts, supplies, type Projection } from './model';
 type AnalysisLine = { p: number; i: number; routine: Projection; surge: Projection; early: Projection; saved: number; call: string };
 const format = (value: number) => Number(value.toFixed(1));
 const stamp = (value: number | null) => value === null ? '—' : 'H' + String(value).padStart(2,'0');
@@ -15,7 +15,7 @@ export function AnalyticsWorkspace({ lines, hour, post, item, select, forecast, 
   const total = (field: 'routine'|'surge') => lines.reduce((count,line)=>count+line[field].hours,0);
   const selected = lines.find((line)=>line.p===post && line.i===item);
   const ticks = [0,12,24,36,48,60,72];
-  const series = (field: 'routine'|'surge') => Array.from({length:72},(_,h)=>lines.filter((line)=>line[field].values[h]+0.00001<line[field].rate).length);
+  const series = (field: 'routine'|'surge') => Array.from({length:72},(_,h)=>lines.filter(line=>isShort(line[field],h)).length);
   const typical = series('routine'), stress = series('surge');
   const y = (value: number) => 147 - value/Math.max(1,lines.length)*128;
   const x = (value: number) => 30 + value/72*520;
@@ -66,7 +66,7 @@ export function AnalyticsWorkspace({ lines, hour, post, item, select, forecast, 
           {([['Routine', selected.routine], ['Optimized', selected.early], ['Routine with surge', selected.surge]] as const).map(([label,plan])=><div className="delivery-plan" key={label}>
             <div><b>{label}</b><span>Arrives {stamp(plan.arrival)} · {plan.hours} h short</span></div>
             <div className="delivery-track" role="img" aria-label={label+' hourly coverage, '+plan.hours+' shortage hours'}>
-              {plan.values.map((stock,index)=><i key={index} data-short={stock+1e-6<plan.rate} title={stamp(index)+' · '+format(stock)+' '+supplies[selected.i].unit+' on hand'}/>)}
+              {plan.values.map((stock,index)=><i key={index} data-short={isShort(plan,index)} title={stamp(index)+' · '+format(stock)+' '+supplies[selected.i].unit+' on hand'}/>)}
               <span className="delivery-cursor" style={{left:hour/72*100+'%'}}/>
             </div>
           </div>)}
@@ -80,7 +80,7 @@ export function AnalyticsWorkspace({ lines, hour, post, item, select, forecast, 
           const group = lines.filter((line) => line.p === p);
           let running = 0;
           const values = Array.from({ length: 72 }, (_, h) => {
-            running += group.filter((line) => line.routine.values[h] + 1e-6 < line.routine.rate).length;
+            running += group.filter(line => isShort(line.routine,h)).length;
             return running;
           });
           return { id: site.name, values, emphasis: values[71] > 0 };

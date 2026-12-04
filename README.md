@@ -16,7 +16,33 @@ Open `http://127.0.0.1:8000`. For frontend development, run `npm run dev` in a s
 
 The dashboard uses a three-post, three-supply synthetic scenario. The planner shares two trucks and depot inventory across all items. A truck can carry a mix of supplies and stays committed through its return. In this simulation, a litre or a kit each uses one unit of payload capacity. The optimizer evaluates four-hour dispatch slots plus the current hour and each destination's earliest feasible departure. The map shows illustrative corridors, and imported field data stays in the separate collection API until it is used to construct a verified planning snapshot.
 
-On **Dispatch**, compare routine and optimized forecasts, then approve a truckload or escalate the supply line. Approving a load reserves the truck and all items aboard and triggers replanning. **Shipments** and **Depot** distinguish arrival from return. **Replay** and **Analysis** display the forecasts and trade-offs from the Python engine. Changing the scenario resets session decisions.
+On **Dispatch**, compare routine and optimized forecasts, then approve a truckload or escalate a supply line. Approving a load reserves the truck and all items aboard. **Shipments** and **Depot** distinguish arrival from return. **Replay** and **Analysis** display forecasts and trade-offs from the Python engine.
+
+### From a field report to a revised dispatch
+
+1. Open **Field reports**. Optionally check regional rainfall from Open-Meteo, then enter the source and effective replay hour for a stock count, demand estimate, confirmed external arrival, road closure or reopening, or truck outage or restoration. [Open-Meteo forecast API](https://open-meteo.com/en/docs)
+2. Select the evidence level. Verified reports affect planning. Forecast road closures, demand and truck outages affect planning as assumptions. Unverified reports stay visible in Alerts and the report log. A rainfall forecast can be cited as context for a report. Road status comes from the explicit restriction entered by the coordinator.
+3. Review the new shortages and load assignments. A stock count replaces opening stock at its effective hour, before that hour's arrivals and consumption. A demand update changes the hourly rate from its effective hour onward. Use **Plan for 50% higher demand** to optimize for the surge case and evaluate that same schedule under both demand levels.
+4. Review any affected approval in **Shipments**. Unsafe arrivals are withheld from stock projections. An undeparted load can be released. A truck whose earlier trip is at risk stays reserved for coordinator follow-up, and subsequent bookings on that truck are flagged.
+
+Reports, approvals and the replay hour survive a reload in the same browser. Changing the scenario clears approvals and escalations while keeping the reports. **Reset workspace** clears the saved simulation. Replay hours represent a simulation clock. The weather card shows real forecast timestamps in IST separately.
+
+### Delivery workspaces
+
+- **Driver** (`/#driver`) shows approved loads by truck, the manifest, and the route. Record departure, the delivery recipient and quantities actually received, then the truck's return. A tracked truck stays reserved until return is recorded. Unreceived quantities stay out of post stock.
+- **Delivery company** (`/#delivery-company`) assigns driver names to trucks, shows fleet availability, and filters the dispatch board by shipment status. The board shows the driver receipt and recorded return beside the planned delivery.
+- **Incidents** (`/#incidents`) accepts a report with or without a related load. Reports include priority, time, location, reporter, and description. A coordinator can acknowledge or resolve a report. Verifying a road closure or truck outage updates planning. Resolving it ends that incident's restriction while leaving separate restrictions in effect.
+
+Start by approving a load in **Dispatch**. Use the same browser profile for the three workspaces. They share the same saved simulation and synchronize across tabs. The driver assignment is a display name, and the recipient entry is a simulation receipt. Separate devices, accounts, GPS tracking, and signed proof of delivery require operational services.
+
+| Problem statement requirement | Implemented |
+| --- | --- |
+| Changing demand and incomplete inventory | EWMA and fallback forecasts, count freshness, effective-hour stock and demand reports, confirmed arrivals, and review-only unverified reports |
+| Weather and access disruption | Regional rainfall forecast, sourced road restrictions, reopening windows, and round-trip route checks |
+| Shared transport and supply | CP-SAT assigns mixed loads across two trucks and limited depot stock, using updated availability and approved commitments |
+| Decisions under uncertainty | Routine and optimized outcomes, a surge-protected planning option, shortage alerts, and coordinator approval and escalation |
+
+The hosted workspace is a simulation. Field identity verification, multi-user persistence, authoritative road geometry and automatic field or bulletin synchronization require operational integrations. The existing collection API is available for local ETL work. Imported rows require a verified mapping into planning data before use.
 
 ### Hosted simulation
 
