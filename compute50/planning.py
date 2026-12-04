@@ -3,7 +3,7 @@ from collections import defaultdict
 from ortools.sat.python import cp_model
 
 from .inventory import confirmed_arrivals, hourly_demand, project_post, stockout_hour
-from .network import Delivery, Snapshot, Trip, candidate_trips
+from .network import Delivery, Snapshot, Trip
 
 
 def routine_plan(snapshot: Snapshot, trips: tuple[Trip, ...]) -> tuple[Delivery, ...]:

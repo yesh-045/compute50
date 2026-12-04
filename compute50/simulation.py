@@ -2,7 +2,7 @@ from dataclasses import dataclass, replace
 
 from .forecasting import Observation, PreparedInventory, prepare_inventory
 from .inventory import project_post, stockout_hour
-from .network import Delivery, Road, Snapshot, Vehicle, Window
+from .network import Delivery, Road, Snapshot, Vehicle, Window, route_issue
 
 
 @dataclass(frozen=True)
@@ -80,6 +80,7 @@ def simulate(snapshot: Snapshot, plan: tuple[Delivery, ...]) -> Outcome:
     """Replay a fixed plan. A trip that cannot finish safely is held at the depot."""
     vehicles = {vehicle.name: vehicle for vehicle in snapshot.vehicles}
     roads = {road.name: road for road in snapshot.roads}
+    destinations = {post.name for post in snapshot.posts}
     delivered = []
     rejected = []
     next_available: dict[str, int] = {}
@@ -87,13 +88,13 @@ def simulate(snapshot: Snapshot, plan: tuple[Delivery, ...]) -> Outcome:
     for delivery in sorted(plan, key=lambda delivery: delivery.trip.departure):
         trip = delivery.trip
         vehicle = vehicles.get(trip.vehicle)
-        blocked_road = next((leg.road for leg in trip.route if leg.road not in roads or
-                             not roads[leg.road].permits(leg.start, leg.end)), None)
         if (vehicle is None or not vehicle.available(trip.departure, trip.returns)
                 or trip.departure < next_available.get(trip.vehicle, 0)):
             reason = f"{trip.vehicle} is unavailable for the planned round trip."
-        elif blocked_road is not None:
-            reason = f"{blocked_road} cannot be traversed at the planned time."
+        elif trip.destination not in destinations:
+            reason = f"{trip.destination} is absent from the current snapshot."
+        elif (problem := route_issue(snapshot, trip, roads)) is not None:
+            reason = problem
         elif not 0 < delivery.litres <= min(vehicle.capacity, depot_stock):
             reason = "The planned load exceeds available stock or vehicle capacity."
         else:

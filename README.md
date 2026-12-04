@@ -34,6 +34,36 @@ The 72-hour forecast starts with the latest verified stock count and subtracts r
 
 The JSON report includes 72-hour typical and surge forecasts, with shortage windows, unmet litres, and the age of the inputs. Surge demand is 60% above the typical hourly rate. The earliest feasible arrival comes from the 48-hour trip candidates and shows when a truck could reach each post before the optimizer allocates the shared truck. Re-run preparation and planning with the latest reports to refresh the result.
 
+## Route a custom network
+
+Save a JSON snapshot and run `python -m compute50 --snapshot snapshot.json --json`. The report includes routine and optimized plans, the earliest feasible delivery for each post, and any shortage left after dispatch. An arrival of `null` means no truck can complete a round trip within the horizon. The earliest arrival considers road and vehicle availability before the planner allocates trucks and stock.
+
+```json
+{
+  "horizon": 24,
+  "depot": "Depot",
+  "depot_stock": 100,
+  "posts": [
+    {"name": "Hill", "stock": 30, "consumption": [4, 5, 5], "confirmed_arrivals": [[10, 15]]}
+  ],
+  "vehicles": [
+    {"name": "Truck", "capacity": 80, "available_at": 0, "commitments": [{"start": 12, "end": 16}]}
+  ],
+  "roads": [
+    {"name": "out", "source": "Depot", "destination": "Hill", "hours": 2},
+    {"name": "back", "source": "Hill", "destination": "Depot", "hours": 2,
+     "closures": [{"start": 2, "end": 5}],
+     "travel_times": [{"window": {"start": 5, "end": 8}, "hours": 3}]}
+  ],
+  "waiting_nodes": ["Hill"]
+}
+```
+
+- Roads are directed. Give each road, post, and vehicle a unique name within its group. Endpoints can also name intermediate junctions.
+- Hours are relative to the snapshot. A truck may enter a road at the end of a closure or finish crossing at its start. An optional travel time window sets the duration when a truck enters during that window. The entire crossing must still clear every closure.
+- A truck may wait between road legs at the locations listed in `waiting_nodes`. Without this field, it can delay departure at the depot. Waiting time counts toward vehicle commitments and the round-trip duration. The JSON route shows arrival and departure at a waiting location as a gap between consecutive legs.
+- Consumption contains hourly usage observations in litres. An optional confirmed arrival is an `[hour, litres]` pair for stock already on its way. `demand_percent` defaults to 100.
+
 ## Predictive Supply Chain Management for Remote Posts
 
 ### Industry context

@@ -1,12 +1,42 @@
 import argparse
 import json
 from dataclasses import asdict
+from pathlib import Path
 
 from .forecasting import forecast_outlook
 from .inventory import forecast_consumption, project_post, stockout_hour
-from .network import candidate_trips
+from .network import Delivery, Snapshot, Trip, candidate_trips
 from .planning import optimize, routine_plan
 from .simulation import demo_inventory, demo_scenarios, simulate
+from .snapshot_io import load_snapshot
+
+
+def earliest_arrivals(trips: tuple[Trip, ...]) -> dict[str, int]:
+    arrivals = {}
+    for trip in trips:
+        arrivals[trip.destination] = min(trip.arrival, arrivals.get(trip.destination, trip.arrival))
+    return arrivals
+
+
+def summarize_plan(snapshot: Snapshot, plan: tuple[Delivery, ...]) -> dict:
+    result = simulate(snapshot, plan)
+    return {
+        **asdict(result),
+        "unmet_litres": result.unmet_litres,
+        "shortage_post_hours": result.shortage_post_hours,
+    }
+
+
+def snapshot_report(snapshot: Snapshot) -> dict:
+    candidates = candidate_trips(snapshot)
+    arrivals = earliest_arrivals(candidates)
+    plans = {"Routine": routine_plan(snapshot, candidates), "Predictive": optimize(snapshot, candidates)}
+    return {
+        "horizon_hours": snapshot.horizon,
+        "next_feasible_arrival_hours": {post.name: arrivals.get(post.name) for post in snapshot.posts},
+        "plans": {label: [asdict(delivery) for delivery in plan] for label, plan in plans.items()},
+        "outcomes": {label: summarize_plan(snapshot, plan) for label, plan in plans.items()},
+    }
 
 
 def demo_report() -> dict:
@@ -27,22 +57,15 @@ def demo_report() -> dict:
             "requested_litres": sum(hour.unmet_demand for hour in projection),
         }
     outlooks = {}
+    arrivals = earliest_arrivals(candidates)
     for prepared in inventory:
         outlooks[prepared.destination] = forecast_outlook(adverse, prepared)
-        outlooks[prepared.destination]["next_feasible_arrival_hour"] = min(
-            (trip.arrival for trip in candidates if trip.destination == prepared.destination),
-            default=None,
-        )
+        outlooks[prepared.destination]["next_feasible_arrival_hour"] = arrivals.get(prepared.destination)
     outcomes = {}
     for name, snapshot in scenarios.items():
         outcomes[name] = {}
         for label, plan in plans.items():
-            result = simulate(snapshot, plan)
-            outcomes[name][label] = {
-                **asdict(result),
-                "unmet_litres": result.unmet_litres,
-                "shortage_post_hours": result.shortage_post_hours,
-            }
+            outcomes[name][label] = summarize_plan(snapshot, plan)
 
     adverse_results = outcomes["Road closure (hours 8-36)"]
     impact = {
@@ -88,13 +111,45 @@ def demo_report() -> dict:
     }
 
 
+def print_plans(plans: dict, outcomes: dict):
+    for label, plan in plans.items():
+        result = outcomes[label]
+        print(f"\n{label} | {result['unmet_litres']} L unmet across "
+              f"{result['shortage_post_hours']} post-hours")
+        for delivery in plan:
+            trip = delivery["trip"]
+            print(f"  {trip['destination']} | {delivery['litres']} L | {trip['vehicle']} | "
+                  f"depart {trip['departure']:02d}h, arrive {trip['arrival']:02d}h, "
+                  f"return {trip['returns']:02d}h")
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Run the Compute50 two-post simulation.")
+    parser = argparse.ArgumentParser(description="Plan deliveries for a water supply network.")
+    parser.add_argument("--snapshot", type=Path, help="Plan from a JSON snapshot instead of the demo.")
     parser.add_argument("--json", action="store_true", help="Emit schedules and results as JSON.")
     args = parser.parse_args()
-    report = demo_report()
+    if args.snapshot is None:
+        report = demo_report()
+    else:
+        try:
+            snapshot = load_snapshot(args.snapshot)
+        except ValueError as error:
+            parser.error(str(error))
+        report = snapshot_report(snapshot)
     if args.json:
         print(json.dumps(report, indent=2))
+        return
+
+    if args.snapshot is not None:
+        print(f"Compute50 | {report['horizon_hours']}-hour water delivery plan")
+        for post, hour in report["next_feasible_arrival_hours"].items():
+            arrival = "no feasible round trip" if hour is None else f"earliest feasible arrival {hour}h"
+            print(f"  {post} | {arrival}")
+        print_plans(report["plans"], report["outcomes"])
+        for post in report["outcomes"]["Predictive"]["posts"]:
+            if post["unmet_litres"]:
+                print(f"  {post['destination']} | {post['unmet_litres']} L unmet | "
+                      f"first shortage at {post['first_shortage_hour']}h")
         return
 
     print(f"Compute50 | {report['horizon_hours']}-hour synthetic water delivery simulation")
@@ -107,15 +162,7 @@ def main():
               f"{surge['first_shortage_hour']}h surge | "
               f"earliest feasible arrival {outlook['next_feasible_arrival_hour']}h")
     print("\nRoad closure from hour 8 to 36")
-    for label in ("Routine", "Predictive", "A-first optimum"):
-        result = report["outcomes"]["Road closure (hours 8-36)"][label]
-        print(f"\n{label} | {result['unmet_litres']} L unmet across "
-              f"{result['shortage_post_hours']} post-hours")
-        for delivery in report["plans"][label]:
-            trip = delivery["trip"]
-            print(f"  {trip['destination']} | {delivery['litres']} L | {trip['vehicle']} | "
-                  f"depart {trip['departure']:02d}h, arrive {trip['arrival']:02d}h, "
-                  f"return {trip['returns']:02d}h")
+    print_plans(report["plans"], report["outcomes"]["Road closure (hours 8-36)"])
 
     print("\nRecommendations")
     for recommendation in report["recommendations"]:
