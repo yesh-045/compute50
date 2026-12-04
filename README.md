@@ -1,5 +1,39 @@
 # compute50
 
+## Run the two-post simulation
+
+Use Python 3.12. From the repository root in PowerShell:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m compute50
+.\.venv\Scripts\python.exe -m compute50 --json
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+The 48-hour demo uses one depot with 300 L of water, one 180 L truck, and two fictional posts. Each post consumes 5 L per hour. The forecast closes both directions of Post B's road from hour 8 until hour 36. Loading and unloading take zero time. Deliveries arrive before consumption for that hour. The truck can finish a road segment at hour 8 or enter it at hour 36.
+
+| Dispatch policy | Post A arrival | Post B arrival | Water demand unmet | Shortage duration |
+| --- | ---: | ---: | ---: | ---: |
+| Routine, earliest stockout first | 2h | 40h | 80 L | 16 post-hours |
+| Predictive, optimized with the closure forecast | 10h | 4h | 0 L | 0 post-hours |
+| CP-SAT with Post A forced first | 2h | 40h | 80 L | 16 post-hours |
+
+Routine and predictive dispatch each load 180 L for A and 120 L for B. In the predictive schedule, the truck serves B at hour 4 and returns just as the road closes. It then reaches A at hour 10, two hours before A runs out. The forced A-first solve sends only 40 L to B because the remaining eight hours require 40 L. Water missed before arrival counts as unmet demand and does not carry forward.
+
+The engine reads a synthetic network snapshot, forecasts hourly demand with EWMA, and uses a time-expanded road graph to generate round trips. CP-SAT minimizes unmet demand, then truck hours, trip count, departure time, and litres dispatched in that order. The report replays the same schedules under normal access, a 60% demand surge, the closure, and loss of the truck. For example, normal access does not move the routine plan's scheduled hour-36 dispatch. The replay holds a trip at the depot if it cannot safely finish on schedule and reports per-post shortages.
+
+This prototype models one depot and one commodity using integer hours and litres. It uses no live feeds or database. Scenario replay measures the consequences of fixed schedules. It does not solve a robust plan across scenarios.
+
+### Demand and stockout forecasting
+
+The 72-hour forecast starts with the latest verified stock count and subtracts recorded usage since that count. Usage timestamps mark the end of each hourly observation. The demo starts with counts of 70 L and 130 L observed two hours earlier. Two recorded hours of usage bring them to 60 L and 120 L at the planning snapshot.
+
+`prepare_inventory` validates units and timestamps, deduplicates reports, and applies the latest update for each confirmed inbound shipment. It flags stale and missing inputs. With fewer than three verified observations in the last 24 hours, it uses a configured fallback rate. When a count or demand estimate is unavailable, it returns the input issues and withholds that post's forecast. An overdue shipment needs a receipt or revised ETA before its litres can count toward projected coverage.
+
+The JSON report includes 72-hour typical and surge forecasts, with shortage windows, unmet litres, and the age of the inputs. Surge demand is 60% above the typical hourly rate. The earliest feasible arrival comes from the 48-hour trip candidates and shows when a truck could reach each post before the optimizer allocates the shared truck. Re-run preparation and planning with the latest reports to refresh the result.
+
 ## Predictive Supply Chain Management for Remote Posts
 
 ### Industry context
