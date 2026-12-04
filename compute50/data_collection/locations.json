@@ -1,0 +1,8 @@
+[
+  {"location_id":"LOC_TEZPUR","name":"Tezpur","latitude":26.63,"longitude":92.80},
+  {"location_id":"LOC_BHALUKPONG","name":"Bhalukpong","latitude":27.02,"longitude":92.65},
+  {"location_id":"LOC_BOMDILA","name":"Bomdila","latitude":27.26,"longitude":92.42},
+  {"location_id":"LOC_DIRANG","name":"Dirang","latitude":27.36,"longitude":92.24},
+  {"location_id":"LOC_SELA","name":"Sela Pass","latitude":27.50,"longitude":92.10},
+  {"location_id":"LOC_TAWANG","name":"Tawang","latitude":27.59,"longitude":91.86}
+]
