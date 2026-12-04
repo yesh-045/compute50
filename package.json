@@ -1,0 +1,34 @@
+{
+  "name": "monsoon-ready",
+  "version": "1.0.0",
+  "description": "Remote posts in Northeast India depend on regular deliveries of essential supplies such as food, drinking water, and hygiene items. Difficult terrain and limited road connectivity can leave a post dependent on a small number of access roads. Heavy monsoon rainfall, flooding, and landslides can interrupt those roads and lengthen delivery times. A disruption can last longer than the supplies a post has on hand.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yesh-045/compute50.git"
+  },
+  "license": "ISC",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/yesh-045/compute50/issues"
+  },
+  "homepage": "https://github.com/yesh-045/compute50#readme",
+  "dependencies": {
+    "lucide-react": "^1.87.0",
+    "maplibre-gl": "^6.20.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/geojson": "^7946.0.16",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.1"
+  },
+  "private": true
+}
