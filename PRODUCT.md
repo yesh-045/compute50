@@ -24,7 +24,7 @@ Posts are Foothill in Papum Pare, Valley in Lower Subansiri, and Ridge in West K
 
 ## Capabilities and Constraints
 
-The live model is `project()` in src/model.ts. The map uses OpenFreeMap. There is no account system and no saved backend. The equipment-telemetry slide in CATHACK.pdf is a different system and is not part of this desk.
+The desk uses the Compute50 Python forecasting, routing and dispatch engine through `/api/planning/desk`. The map uses OpenFreeMap and shows illustrative corridors. The dashboard uses synthetic inputs, and approvals stay in the browser session. The equipment-telemetry slide in CATHACK.pdf is a different system and is not part of this desk.
 
 ## Brand Commitments
 

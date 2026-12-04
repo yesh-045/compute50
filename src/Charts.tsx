@@ -1,39 +1,37 @@
 import { useMemo, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { posts, project, supplies, type RecordEntry, type Scenario } from './model';
+import { posts, supplies, usePlan, type Scenario } from './model';
 
 type ChartProps = { post: number; item: number; scenario: Scenario; hour: number; select: (post: number, item: number) => void };
 
-export function CoverageMatrix({post,item,scenario,hour,select,records}: ChartProps & {records: Record<string,RecordEntry>}) {
+export function CoverageMatrix({post,item,hour,select}: ChartProps) {
+  const plan = usePlan();
   const [picked,setPicked]=useState<number|null>(null);
   const period=picked ?? Math.min(11,Math.floor(hour/6));
   const lines=useMemo(()=>posts.flatMap((site,p)=>supplies.map((supply,i)=>{
-    const booking=records[p+':'+i];
-    const active=booking && booking.hour<=hour && booking.decision!=='escalated' ? booking : undefined;
-    const plan=active?.decision==='early'?'early':'routine';
-    const forecast=(surge:boolean)=>project(p,i,scenario,surge,plan,active?.hour ?? hour,active?.arrival);
-    const base=forecast(false), stress=forecast(true);
+    const { optimized: base, optimizedSurge: stress } = plan.lines[p+':'+i];
     const windows=Array.from({length:12},(_,w)=>{
       const passes=(run:typeof base)=>run.values.slice(w*6,w*6+6).every(stock=>stock+1e-6>=run.rate);
       return !passes(base)?'short':!passes(stress)?'surge':'covered';
     });
     return {site,p,supply,i,windows};
-  })),[scenario,hour,records]);
+  })),[plan]);
   const visible=lines.filter(line=>line.p===post);
   const covered=visible.reduce((sum,line)=>sum+line.windows.filter(value=>value==='covered').length,0);
   const labels={covered:'Covered',surge:'Surge-only gap',short:'Scenario gap'};
   const h=(t:number)=>'H'+String(t).padStart(2,'0');
   return <section className="card viz-card cv-matrix"><header><h2>Coverage</h2><strong>{covered}<small> / {visible.length*12} windows covered at {posts[post].name}</small></strong></header>
-    <p>Each cell checks six hours at one post. Coverage requires enough stock for every hour under both scenario and surge demand.</p>
+    <p>Each cell checks six hours under the optimized plan. Full coverage requires enough stock under both scenario and surge demand.</p>
     <div className="cv-posts" role="group" aria-label="Coverage post">{posts.map((site,p)=><button key={site.name} aria-pressed={p===post} onClick={()=>select(p,item)}>{site.name}</button>)}</div><div className="cv-scroll"><div className="cv-grid"><span>Starting hour</span>{Array.from({length:12},(_,w)=><small key={w}>{w*6}</small>)}
       {visible.map(l=><div className="cv-row" key={l.p+':'+l.i}><span>{l.supply.name}</span>{l.windows.map((state,w)=><button key={w} data-state={state} aria-pressed={post===l.p && item===l.i && period===w} aria-label={l.site.name+', '+l.supply.name+', '+h(w*6)+' to '+h(w*6+5)+', '+labels[state]} onClick={()=>{setPicked(w);select(l.p,l.i);}}/>)}</div>)}
     </div></div><div className="cv-key">{Object.entries(labels).map(([state,label])=><span key={state}><i data-state={state}/>{label}</span>)}</div>
   </section>;
 }
 
-export function StockForecastDots({ post, item, scenario, hour }: ChartProps) {
+export function StockForecastDots({ post, item, hour }: ChartProps) {
+  const plan = usePlan();
   const [surge, setSurge] = useState(false);
   const [selected, setSelected] = useState(hour);
-  const forecast = project(post, item, scenario, surge, 'routine', hour);
+  const forecast = plan.lines[post+':'+item][surge ? 'surge' : 'routine'];
   const values = forecast.values;
   const width = 640;
   const height = 248;
@@ -56,7 +54,7 @@ export function StockForecastDots({ post, item, scenario, hour }: ChartProps) {
       <div>
         <h2>Stock over time</h2>
         <p className="figure"><span>{Number(stock.toFixed(1))}</span><small>{unit} at H{cursor}</small></p>
-        <p className="viz-sub">{posts[post].name} · {supplies[item].name} · {Number(forecast.rate.toFixed(1))} {unit}/h{forecast.first !== null ? ' · empty ' + 'H' + String(forecast.first).padStart(2, '0') : ''}</p>
+        <p className="viz-sub">{posts[post].name} · {supplies[item].name} · Routine plan · {Number(forecast.rate.toFixed(1))} {unit}/h{forecast.first !== null ? ' · empty ' + 'H' + String(forecast.first).padStart(2, '0') : ''}</p>
       </div>
       <div className="switch" role="group" aria-label="Demand case">
         <button type="button" aria-pressed={!surge} onClick={() => setSurge(false)}>Typical</button>
@@ -146,10 +144,10 @@ export function CurveChart({ series, hour, label, tall = false, onHour }: {
   </svg>;
 }
 
-export function GapBars({ scenario, hour }: { scenario: Scenario; hour: number }) {
+export function GapBars({ hour }: { scenario: Scenario; hour: number }) {
+  const plan = usePlan();
   const rows = posts.flatMap((site, p) => supplies.map((supply, i) => {
-    const routine = project(p, i, scenario, false, 'routine', hour);
-    const surge = project(p, i, scenario, true, 'routine', hour);
+    const { routine, surge } = plan.lines[p+':'+i];
     return { name: site.name.replace(' Post', '') + ' · ' + supply.name, typical: routine.hours, surge: surge.hours };
   }));
   const max = Math.max(8, ...rows.flatMap((row) => [row.typical, row.surge]));

@@ -1,5 +1,29 @@
 # compute50
 
+## Run the Monsoon Ready dashboard
+
+Install the Python and Node dependencies from the repository root.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+npm ci
+npm run build
+.\.venv\Scripts\python.exe -m uvicorn compute50.data_collection.api:app --host 127.0.0.1 --port 8000
+```
+
+Open `http://127.0.0.1:8000`. For frontend development, run `npm run dev` in a second terminal with the Python server running. Vite forwards `/api` to port 8000.
+
+The dashboard uses a three-post, three-supply synthetic scenario. The planner shares two trucks and depot inventory across all items. A truck can carry a mix of supplies and stays committed through its return. In this simulation, a litre or a kit each uses one unit of payload capacity. The optimizer evaluates four-hour dispatch slots plus the current hour and each destination's earliest feasible departure. The map shows illustrative corridors, and imported field data stays in the separate collection API until it is used to construct a verified planning snapshot.
+
+On **Dispatch**, compare routine and optimized forecasts, then approve a truckload or escalate the supply line. Approving a load reserves the truck and all items aboard and triggers replanning. **Shipments** and **Depot** distinguish arrival from return. **Replay** and **Analysis** display the forecasts and trade-offs from the Python engine. Changing the scenario resets session decisions.
+
+### Hosted simulation
+
+`vercel.json` builds the dashboard and serves the Python planner at `/api/planning/desk` on the same origin. The hosted entry point exposes the simulation planner. `.vercelignore` excludes the SQLite database, collection service and local environment files from deployment.
+
+After linking the checkout to the Vercel project, run `vercel deploy --prod` from the repository root to publish the current source.
+
 ## Run the two-post simulation
 
 Use Python 3.12. From the repository root in PowerShell:

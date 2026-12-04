@@ -6,14 +6,14 @@ import {
   Map as MapIcon, MoreHorizontal, Mountain, Package, PanelLeft, Plus, Radio, Search, Settings2, Tent, UserRound, Waves,
   SlidersHorizontal, Truck, Warehouse,
 } from 'lucide-react';
-import { OperationsMetrics, OperationsSection } from './Operations';
+import { OperationsSection } from './Operations';
 import { AnalyticsWorkspace } from './AnalyticsWorkspace';
 import { AlertsInbox, type OperationsAlert } from './AlertsInbox';
 import { ReplayStudio } from './ReplayStudio';
 import { ShipmentsWorkspace } from './ShipmentsWorkspace';
 import { RoutesWorkspace } from './RoutesWorkspace';
-import { AccessRibbon, CoverageMatrix, CurveChart, StockForecastDots } from './Charts';
-import { posts, project, scenarios, supplies, type Decision, type RecordEntry, type Scenario } from './model';
+import { CoverageMatrix, CurveChart, StockForecastDots } from './Charts';
+import { findLoad, PlanningContext, posts, requestPlan, scenarios, supplies, type Approved, type Decision, type DeskPlan, type Projection, type RecordEntry, type Scenario } from './model';
 import './style.css';
 
 type Page = 'Overview' | 'Alerts' | 'Replay' | 'Dispatch' | 'Routes' | 'Shipments' | 'Analysis' | 'Posts' | 'Depot';
@@ -21,18 +21,10 @@ type Page = 'Overview' | 'Alerts' | 'Replay' | 'Dispatch' | 'Routes' | 'Shipment
 const stamp = (hour: number | null) => hour === null ? '—' : 'H' + String(hour).padStart(2, '0');
 const num = (value: number) => Number(value.toFixed(1)).toString();
 
-function tally(scenario: Scenario, hour: number) {
-  let hours = 0;
-  let waiting = 0;
-  const risk = new Set<number>();
-  for (let p = 0; p < posts.length; p++) {
-    for (let i = 0; i < supplies.length; i++) {
-      const routine = project(p, i, scenario, false, 'routine', hour);
-      hours += routine.hours;
-      if (routine.hours > 0) { risk.add(p); waiting++; }
-    }
-  }
-  return { hours, posts: risk.size, waiting };
+function tally(rows: Row[]) {
+  const gaps = rows.filter((line) => line.routine.hours > 0);
+  return { hours: gaps.reduce((sum, line) => sum + line.routine.hours, 0),
+           posts: new Set(gaps.map((line) => line.p)).size };
 }
 
 function downloadQueue(rows: ReturnType<typeof makeRows>) {
@@ -48,47 +40,41 @@ function downloadQueue(rows: ReturnType<typeof makeRows>) {
 }
 
 type Row = ReturnType<typeof makeRows>[number];
-type Brief = Row & { early: ReturnType<typeof project>; saved: number; travel: number; call: string; urgency: number };
+type Brief = Row & { early: Projection; saved: number; travel: number; call: string; urgency: number };
 
-function makeRows(scenario: Scenario, hour: number, records: Record<string, RecordEntry>) {
+function makeRows(plan: DeskPlan, records: Record<string, RecordEntry>) {
   return posts.flatMap((site, p) => supplies.map((supply, i) => ({
     site, supply, p, i,
-    routine: project(p, i, scenario, false, 'routine', hour),
-    surge: project(p, i, scenario, true, 'routine', hour),
+    routine: plan.lines[p + ':' + i].routine,
+    surge: plan.lines[p + ':' + i].surge,
     entry: records[p + ':' + i],
   }))).sort((a, b) => b.routine.hours - a.routine.hours || b.surge.hours - a.surge.hours);
 }
 
-function advise(rows: Row[], scenario: Scenario, hour: number, trucks: number): Brief[] {
-  const drafted = rows.map((row) => {
-    const early = project(row.p, row.i, scenario, false, 'early', hour);
-    return { ...row, early, saved: Math.max(0, row.routine.hours - early.hours), travel: 8 + row.p * 2, call: 'Hold', urgency: 0 };
-  });
-  const take = new Set(
-    drafted
-      .filter((row) => !row.entry && row.early.early && row.saved > 0)
-      .sort((a, b) => b.saved - a.saved || a.routine.hours - b.routine.hours)
-      .slice(0, trucks)
-      .map((row) => row.p + ':' + row.i),
-  );
-  return drafted.map((row) => {
+function advise(rows: Row[], plan: DeskPlan): Brief[] {
+  return rows.map((row) => {
+    const early = plan.lines[row.p + ':' + row.i].optimized;
+    const load = findLoad(plan.optimized, row.p, row.i);
+    const saved = Math.max(0, row.routine.hours - early.hours);
     let call = 'Hold';
     if (row.entry?.decision === 'escalated') call = 'Escalated';
-    else if (row.entry?.decision === 'early') call = 'Truck out';
+    else if (load && saved > 0) call = 'Ship early';
+    else if (row.entry?.decision === 'early') call = 'Approved';
     else if (row.entry) call = 'Routine booked';
-    else if (!row.early.early && row.routine.hours > 0) call = 'Road blocks it';
-    else if (take.has(row.p + ':' + row.i)) call = 'Ship early';
-    else if (row.routine.hours > 0) call = 'Waits for a truck';
+    else if (load) call = 'Recommended';
+    else if (plan.nextArrival[row.p] === null && row.routine.hours > 0) call = 'No feasible trip';
+    else if (row.routine.hours > 0) call = 'Uncovered';
     else if (row.surge.hours > 0) call = 'Surge only';
-    const urgency = call === 'Ship early' ? 5 : call === 'Road blocks it' ? 4 : call === 'Waits for a truck' ? 3 : call === 'Surge only' ? 2 : call === 'Escalated' ? 2 : 0;
-    return { ...row, call, urgency };
+    const urgency = ['Ship early', 'No feasible trip', 'Uncovered', 'Recommended', 'Surge only', 'Escalated'].indexOf(call);
+    return { ...row, early, saved, travel: load ? load.arrival - load.departure : 0, call,
+             urgency: urgency < 0 ? 0 : 6 - urgency };
   }).sort((a, b) => b.urgency - a.urgency || b.saved - a.saved || b.routine.hours - a.routine.hours);
 }
 
 function callClass(call: string) {
-  if (call === 'Ship early' || call === 'Truck out') return 'go';
-  if (call === 'Road blocks it' || call === 'Escalated') return 'stop';
-  if (call === 'Waits for a truck' || call === 'Surge only') return 'wait';
+  if (['Ship early', 'Approved', 'Recommended'].includes(call)) return 'go';
+  if (call === 'No feasible trip' || call === 'Escalated') return 'stop';
+  if (call === 'Uncovered' || call === 'Surge only') return 'wait';
   return 'quiet';
 }
 
@@ -100,7 +86,7 @@ function PostMark({ post }: { post: number }) {
 function LineBoard({ lines, onReview, empty = 'Nothing in this cut needs a truck.' }: { lines: Brief[]; onReview: (post: number, item: number) => void; empty?: string }) {
   if (lines.length === 0) return <p className="empty">{empty}</p>;
   return <div className="intel">
-    <div className="intel-head"><span>Line</span><span>If you wait</span><span>If a truck leaves now</span><span>If demand rises</span><span>Call</span><span /></div>
+    <div className="intel-head"><span>Line</span><span>Routine</span><span>Optimized</span><span>If demand rises</span><span>Call</span><span /></div>
     {lines.map((line) => <div className="intel-row" key={line.p + ':' + line.i}>
       <div className="who">
         <PostMark post={line.p}/>
@@ -112,9 +98,9 @@ function LineBoard({ lines, onReview, empty = 'Nothing in this cut needs a truck
           : <><strong>Stock holds</strong><small>Typical rate stays covered</small></>}
       </div>
       <div className="cell">
-        {line.early.early
-          ? <><strong>Arrives {stamp(line.early.arrival)}</strong><small>{line.saved > 0 ? 'Saves ' + line.saved + 'h' : 'No hours saved'} · {line.travel}h drive</small></>
-          : <><strong>Misses the window</strong><small>Shut H12–H60 · routine {stamp(line.routine.arrival)}</small></>}
+        {line.early.arrival !== null
+          ? <><strong>Arrives {stamp(line.early.arrival)}</strong><small>{line.early.quantity} {line.supply.unit} · {line.saved > 0 ? 'Saves ' + line.saved + 'h' : line.early.hours + 'h short'}</small></>
+          : <><strong>No load planned</strong><small>{line.early.hours}h short</small></>}
       </div>
       <div className="cell">
         <strong className={line.surge.hours > line.routine.hours ? 'bad' : 'good'}>{line.surge.hours}h short</strong>
@@ -122,7 +108,7 @@ function LineBoard({ lines, onReview, empty = 'Nothing in this cut needs a truck
       </div>
       <div className="cell">
         <span className={'tag-call ' + callClass(line.call)}><i />{line.call}</span>
-        <small>{line.entry ? 'Recorded ' + stamp(line.entry.hour) : line.call === 'Ship early' ? 'Fits a free truck' : line.call === 'Waits for a truck' ? 'Both trucks are spoken for' : line.call === 'Road blocks it' ? 'Escalate or wait for H60' : 'No early run needed'}</small>
+        <small>{line.entry ? 'Recorded ' + stamp(line.entry.hour) : line.travel > 0 ? line.travel + 'h drive' : ''}</small>
       </div>
       <button className="btn" onClick={() => onReview(line.p, line.i)}>Review</button>
     </div>)}
@@ -134,14 +120,6 @@ function MetricSegments({ count, total, tone, label }: { count: number; total: n
     {Array.from({ length: total }, (_, index) => <i key={index} className={index < count ? 'filled' : undefined}/>)}
   </span>;
 }
-
-const sampleShipments: Record<string, RecordEntry> = {
-  '0:0': { decision: 'early', hour: 0, arrival: 8 },
-  '0:1': { decision: 'early', hour: 0, arrival: 8 },
-  '1:0': { decision: 'routine', hour: 10, arrival: 24 },
-  '2:0': { decision: 'routine', hour: 0, arrival: 0 },
-  '1:2': { decision: 'escalated', hour: 0, arrival: null },
-};
 
 function App() {
   const [page, setPage] = useState<Page>('Overview');
@@ -156,23 +134,31 @@ function App() {
   const [query, setQuery] = useState('');
   const [menu, setMenu] = useState(false);
   const [mapFocus, setMapFocus] = useState(false);
-  const [records, setRecords] = useState<Record<string, RecordEntry>>(sampleShipments);
+  const [bookings, setBookings] = useState<Approved[]>([]);
+  const [escalations, setEscalations] = useState<Record<string, RecordEntry>>({});
+  const [response, setResponse] = useState<{ scenario: Scenario; hour: number; bookings: Approved[]; plan: DeskPlan }>();
+  const [planError, setPlanError] = useState('');
+  const [attempt, setAttempt] = useState(0);
   const [feedback, setFeedback] = useState('');
   const [seenAlerts, setSeenAlerts] = useState<Set<string>>(() => new Set());
+  const solveHour = page === 'Replay' || page === 'Shipments' ? 0 : hour;
 
   const navigate = (next: Page) => { setMapFocus(false); setPage(next); setMobile(false); setFeedback(''); setMenu(false); };
   const select = (p: number, i: number) => { setPost(p); setItem(i); setPostFilter(String(p)); setFeedback(''); };
-  const rows = makeRows(scenario, hour, records);
-  const visible = rows.filter((row) => (postFilter === 'all' || String(row.p) === postFilter) && (!attention || (row.surge.hours > 0 && !row.entry)));
-  const pending = rows.filter((row) => row.surge.hours > 0 && !row.entry);
-  const available = Math.max(0, 2 - Object.values(records).filter((entry) => entry.arrival !== null && hour < entry.arrival && hour >= entry.hour).length);
-  const current = records[post + ':' + item];
-  const completed = Object.values(records).filter(({ arrival }) => arrival !== null && arrival <= hour).length;
-  const routeClosed = scenario === 'Forecast closure' && hour >= 12 && hour < 60;
-  const earlyPlan = project(post, item, scenario, false, 'early', hour);
-  const normalPlan = project(post, item, scenario, false, 'routine', hour);
-  const now = tally(scenario, hour);
-  const base = tally('Normal', hour);
+  useEffect(() => {
+    const controller = new AbortController();
+    setPlanError('');
+    const timer = window.setTimeout(() => {
+      requestPlan(scenario, solveHour, bookings, controller.signal)
+        .then((plan) => {
+          if (!controller.signal.aborted) setResponse({ scenario, hour: solveHour, bookings, plan });
+        })
+        .catch((error: unknown) => {
+          if (!controller.signal.aborted) setPlanError(error instanceof Error ? error.message : 'Dispatch plan unavailable.');
+        });
+    }, 180);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [scenario, solveHour, bookings, attempt]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -186,25 +172,65 @@ function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  const plan = response?.scenario === scenario ? response.plan : undefined;
+  if (!plan || !response) return <main className="workspace workspace-operations"><section className="card data-block" aria-live="polite">
+    <h1>Monsoon Ready</h1><p>{planError || 'Generating the dispatch plan…'}</p>
+    {planError && <button className="btn" onClick={() => setAttempt(attempt + 1)}>Retry planning</button>}
+  </section></main>;
+
+  const updating = response.hour !== solveHour || response.bookings !== bookings;
+  const records = { ...escalations };
+  const shipmentRecords = { ...escalations };
+  for (const load of bookings) {
+    supplies.forEach(({ id }, index) => {
+      const quantity = load.quantities[id];
+      if (!quantity) return;
+      const key = load.post + ':' + index;
+      const entry = { decision: load.decision, hour: load.hour, arrival: load.arrival, load, quantity };
+      shipmentRecords[key + ':' + load.id] = entry;
+      records[key] ??= entry;
+    });
+  }
+  const rows = makeRows(plan, records);
+  const visible = rows.filter((row) => (postFilter === 'all' || String(row.p) === postFilter) && (!attention || (row.surge.hours > 0 && !row.entry)));
+  const pending = rows.filter((row) => row.surge.hours > 0 && !row.entry);
+  const available = 2 - bookings.filter((load) => load.departure <= hour && hour < load.returns).length;
+  const current = records[post + ':' + item];
+  const completed = bookings.filter(({ arrival }) => arrival <= hour).length;
+  const routeClosed = scenario === 'Forecast closure' && hour >= 12 && hour < 60;
+  const earlyPlan = plan.lines[post + ':' + item].optimized;
+  const normalPlan = plan.lines[post + ':' + item].routine;
+  const proposedLoad = findLoad(plan.optimized, post, item);
+  const routineLoad = findLoad(plan.routine, post, item);
+  const now = tally(rows);
+  const optimizedHours = Object.values(plan.lines).reduce((sum, line) => sum + line.optimized.hours, 0);
+  const base = plan.comparisons.Normal;
+
   function approve(event: FormEvent, decision: Decision) {
     event.preventDefault();
-    if (current || (decision !== 'escalated' && available < 1) || (decision === 'early' && !earlyPlan.early)) return;
-    setRecords({
-      ...records,
-      [post + ':' + item]: {
-        decision,
-        hour,
-        arrival: decision === 'escalated' ? null : decision === 'early' ? earlyPlan.arrival : normalPlan.arrival,
-      },
-    });
-    setFeedback(decision === 'escalated' ? 'Shortage escalated. It stays on the desk until a truck is free.' : 'Dispatch approved for ' + posts[post].name + '.');
+    if (updating) return;
+    if (decision === 'escalated') {
+      if (current?.decision === 'escalated') return;
+      setEscalations({ ...escalations, [post + ':' + item]: { decision, hour, arrival: null } });
+      setFeedback('Shortage escalated for ' + posts[post].name + '.');
+      return;
+    }
+    const load = decision === 'early' ? proposedLoad : routineLoad;
+    if (!load) return;
+    setEscalations(Object.fromEntries(Object.entries(escalations).filter(([key]) => {
+      const [p, i] = key.split(':').map(Number);
+      return p !== load.post || !load.quantities[supplies[i].id];
+    })));
+    setBookings([...bookings, { ...load, decision, hour }]);
+    setFeedback(load.vehicle + ' booked for ' + posts[post].name + ' at ' + stamp(load.departure) + '.');
   }
 
   function chooseScenario(next: Scenario) {
     setSeenAlerts(new Set());
     setScenario(next);
     setHour(0);
-    setRecords(sampleShipments);
+    setBookings([]);
+    setEscalations({});
     setFeedback('');
   }
 
@@ -257,7 +283,7 @@ function App() {
     return <div className="page-head"><div className="page-head-left"><h1>{title}</h1>{extra}</div>{actions}</div>;
   }
 
-  const briefs = advise(rows, scenario, hour, available);
+  const briefs = advise(rows, plan);
   const open = briefs.filter((line) => line.urgency > 0 && (postFilter === 'all' || String(line.p) === postFilter) && (!attention || (line.surge.hours > 0 && !line.entry)));
   const needing = open.filter((line) => !line.entry && line.surge.hours > 0);
   const focus = briefs.find((line) => line.p === post && line.i === item) ?? briefs[0];
@@ -270,7 +296,7 @@ function App() {
       id: routeClosed ? 'foothill-closure' : 'foothill-forecast',
       category: 'Access', severity: routeClosed ? 'Critical' : 'Watch',
       title: routeClosed ? 'Foothill access closed' : 'Foothill closure forecast',
-      detail: routeClosed ? 'The road is closed in the replay until H60. Routine arrival is H68.' : 'Road is open now. An early departure needs to reach the post before H12.',
+      detail: routeClosed ? 'The Foothill access road reopens at H60 in this simulation.' : 'An early truck needs to clear Foothill’s access road in both directions before H12.',
       timing: routeClosed ? 'Closure confirmed H12' : 'Closure window H12–H60',
       action: { label: 'View route', run: () => routeFor(0) },
     });
@@ -297,22 +323,18 @@ function App() {
   }
   for (const line of briefs) {
     if ((postFilter !== 'all' && Number(postFilter) !== line.p) || !line.entry) continue;
-    const blockedTrip = routeClosed && line.p === 0 && line.entry.arrival !== null && line.entry.arrival > hour;
-    if (!blockedTrip && line.entry.decision !== 'escalated') continue;
+    if (line.entry.decision !== 'escalated') continue;
     inbox.push({ id: 'shipment:' + line.p + ':' + line.i, category: 'Shipments', severity: 'Critical',
-      title: (blockedTrip ? 'Approved load under closure' : 'Shortage escalated') + ' · ' + line.site.name,
-      detail: blockedTrip ? line.supply.name + ' shipment remains scheduled for ' + stamp(line.entry.arrival) + '. Confirm access before departure.' : line.supply.name + ' is escalated without an assigned shipment.',
+      title: 'Shortage escalated · ' + line.site.name,
+      detail: line.supply.name + ' needs a coordinator review.',
       timing: 'Decision recorded ' + stamp(line.entry.hour), action: { label: 'View shipments', run: () => navigate('Shipments') } });
   }
   inbox.sort((a,b) => Number(b.severity === 'Critical') - Number(a.severity === 'Critical'));
   const recordsList = Object.values(records);
   const escalated = recordsList.filter((entry) => entry.decision === 'escalated').length;
-  const approved = recordsList.length - escalated;
+  const approved = bookings.length;
   const stalePosts = new Set(rows.filter((line) => line.routine.stale).map((line) => line.p)).size;
-  const ready = briefs.filter((line) => line.call === 'Ship early');
-  const blockedLines = briefs.filter((line) => line.call === 'Road blocks it');
-  const waiting = briefs.filter((line) => line.call === 'Waits for a truck');
-  return <div className={'shell' + (collapsed ? ' collapsed' : '')}>
+  return <PlanningContext.Provider value={plan}><div className={'shell' + (collapsed ? ' collapsed' : '')}>
     {mobile && <button className="scrim" aria-label="Close navigation" onClick={() => setMobile(false)} />}
     <aside className={'rail' + (mobile ? ' open' : '')}>
       <div className="brand">
@@ -336,15 +358,16 @@ function App() {
           <span className="user-copy"><strong>Itanagar desk</strong><small>Duty coordinator</small></span>
           <button className="icon-btn" aria-label="Desk menu" aria-expanded={menu} onClick={() => setMenu(!menu)}><MoreHorizontal size={16} /></button>
           {menu && <div className="user-menu">
-            <button type="button" onClick={() => { setHour(0); setRecords(sampleShipments); setSeenAlerts(new Set()); setFeedback(''); setMenu(false); }}>Reset this replay</button>
+            <button type="button" onClick={() => { chooseScenario(scenario); setMenu(false); }}>Reset this replay</button>
           </div>}
         </div>
       </div>
     </aside>
     <main data-full-workspace={page === 'Dispatch' || page === 'Alerts' || undefined} className={'workspace ' + (page === 'Overview' ? 'workspace-overview' : 'workspace-operations')}>
+      {(updating || planError) && <p className="notice" role="status">{planError || 'Updating dispatch plan…'} {planError && <button className="btn" onClick={() => setAttempt(attempt + 1)}>Retry</button>}</p>}
       {page === 'Overview' && <>
         {head('Overview', filters)}
-        {routeClosed && <p className="notice"><i /> Foothill route is closed until H60. An early truck only helps if it arrives before H12 or after the road reopens.</p>}
+        {routeClosed && <p className="notice"><i /> Foothill access is closed until H60.</p>}
         {scenario === 'Forecast closure' && hour < 12 && <p className="notice watch"><i /> Foothill may close at H12. The road is open in this hour.</p>}
         <div className="lead-grid">
           <article className="card">
@@ -370,7 +393,7 @@ function App() {
           </article>
         </div>
         <div className="block">
-          <div className="section-label"><h2>Performance</h2></div><p className="viz-note">Routine deliveries over 72 hours. Each supply that falls short at a post counts one uncovered hour for that hour. A post is at risk if any supply falls short. H marks hours since the replay began.</p>
+          <div className="section-label"><h2>Performance</h2></div><p className="viz-note">The optimized plan leaves {optimizedHours} uncovered post–item hours over 72 hours. The cards below show routine dispatch.</p>
           <div className="stat-grid">
             <article className="card stat">
               <div className="stat-top"><span className="ico blue"><ChartColumn size={15} strokeWidth={1.75} /></span><h2>Hours uncovered</h2></div>
@@ -390,7 +413,7 @@ function App() {
           </div>
         </div>
         <div className="block viz">
-          <CoverageMatrix records={records} post={post} item={item} scenario={scenario} hour={hour} select={(p,i)=>{setPost(p);setItem(i);}} />
+          <CoverageMatrix post={post} item={item} scenario={scenario} hour={hour} select={(p,i)=>{setPost(p);setItem(i);}} />
           <StockForecastDots post={post} item={item} scenario={scenario} hour={hour} select={select} />
         </div>
         <div className="ops-overview-bottom">
@@ -427,11 +450,10 @@ function App() {
         {head('Replay')}
         {(() => {
           const comparisons = Object.fromEntries(scenarios.map((name) => {
-            const sample = makeRows(name, hour, {});
-            const first = sample.reduce<number | null>((best, line) => line.routine.first !== null && (best === null || line.routine.first < best) ? line.routine.first : best, null);
-            return [name, { hours: sample.reduce((sum, line) => sum + line.routine.hours, 0), posts: new Set(sample.filter((line) => line.routine.hours > 0).map((line) => line.p)).size, first: stamp(first) }];
+            const comparison = plan.comparisons[name];
+            return [name, { ...comparison, first: stamp(comparison.first) }];
           })) as Parameters<typeof ReplayStudio>[0]['comparisons'];
-          return <ReplayStudio records={records} scenario={scenario} hour={hour} available={available} stats={comparisons[scenario]} comparisons={comparisons}
+          return <ReplayStudio bookings={bookings} scenario={scenario} hour={hour} available={available} stats={comparisons[scenario]} comparisons={comparisons}
             setHour={setHour} choose={chooseScenario} reset={() => chooseScenario(scenario)} open={navigate}/>;
         })()}
       </>}
@@ -442,24 +464,24 @@ function App() {
           <header className="room-bar"><h2>Dispatch queue</h2><span>{scenario} · {stamp(hour)}</span><strong><Truck size={15}/> {available} / 2 trucks free</strong></header>
           <div className="room-split"><nav className="room-list" aria-label="Supply requests">{briefs.map(row=><button key={row.p+':'+row.i} aria-pressed={post===row.p && item===row.i} onClick={()=>select(row.p,row.i)}><PostMark post={row.p}/><span><b>{row.supply.name}</b><small>{row.site.name}</small></span><em>{row.entry?'Recorded':row.saved ? row.saved+'h gain':row.call}</em></button>)}</nav>
           <article className="room-detail"><small>{posts[post].area} / {posts[post].name}</small><h2>{supplies[item].name}</h2>
-          <div className="room-meta"><span>{normalPlan.quantity} {supplies[item].unit} per load</span><span>{8+post*2}h travel</span><button className="link" onClick={()=>{navigate('Routes');setMapFocus(true);}}>View route <ArrowUpRight size={13}/></button></div>
+          <div className="room-meta">{proposedLoad && <><span>{proposedLoad.vehicle} · {stamp(proposedLoad.departure)}–{stamp(proposedLoad.returns)}</span><span>{Object.entries(proposedLoad.quantities).map(([id, quantity]) => { const supply = supplies.find((row) => row.id === id)!; return quantity + ' ' + supply.unit + ' ' + supply.name.toLowerCase(); }).join(' · ')}</span></>}<button className="link" onClick={()=>{navigate('Routes');setMapFocus(true);}}>View route <ArrowUpRight size={13}/></button></div>
           <h3>Projected stock availability</h3><div className="room-scale"><span>H00</span><span>H36</span><span>H72</span></div>
-          {([['Early',earlyPlan],['Routine',normalPlan]] as const).map(([label,plan])=><div className="room-track" key={label}><b>{label}</b><div aria-label={label+' plan: '+plan.hours+' shortage hours'}>{plan.values.map((value,h)=><i key={h} data-short={value+1e-6<plan.rate} title={stamp(h)+' · '+num(value)+' '+supplies[item].unit}/>)}</div></div>)}
+          {([['Optimized',earlyPlan],['Routine',normalPlan]] as const).map(([label,plan])=><div className="room-track" key={label}><b>{label}</b><div aria-label={label+' plan: '+plan.hours+' shortage hours'}>{plan.values.map((value,h)=><i key={h} data-short={value+1e-6<plan.rate} title={stamp(h)+' · '+num(value)+' '+supplies[item].unit}/>)}</div></div>)}
           <p className="room-caption">Green covers hourly demand. Amber marks a shortfall.</p>
-          <table className="room-table"><thead><tr><th>Plan</th><th>Arrival</th><th>Shortfall</th><th>Unmet demand</th></tr></thead><tbody>{([['Early',earlyPlan],['Routine',normalPlan]] as const).map(([name,plan])=><tr key={name}><th>{name}</th><td>{stamp(plan.arrival)}</td><td>{plan.hours} h</td><td>{num(plan.unmet)} {supplies[item].unit}</td></tr>)}</tbody></table>
-          <footer className="room-actions">{([['early','Approve early'],['routine','Book routine'],['escalated','Escalate']] as const).map(([decision,label])=><form key={decision} onSubmit={event=>approve(event,decision)}><button className={'btn '+(decision==='early'?'black':'')} disabled={Boolean(current)||(decision!=='escalated' && !available)||(decision==='early'&&!earlyPlan.early)}>{label}</button></form>)}</footer>
-          <p className="room-caption" role="status">{feedback || (current?'Recorded decision · '+current.decision:!available?'Both trucks are committed.':!earlyPlan.early?'Early departure misses the road access window.':focus?.routine.stale?'Stock count is stale.':'')}</p></article></div></section>
+          <table className="room-table"><thead><tr><th>Plan</th><th>First arrival</th><th>Shortfall</th><th>Unmet demand</th></tr></thead><tbody>{([['Optimized',earlyPlan],['Routine',normalPlan]] as const).map(([name,plan])=><tr key={name}><th>{name}</th><td>{stamp(plan.arrival)}</td><td>{plan.hours} h</td><td>{num(plan.unmet)} {supplies[item].unit}</td></tr>)}</tbody></table>
+          <footer className="room-actions">{([['early','Approve optimized load'],['routine','Book routine load'],['escalated','Escalate']] as const).map(([decision,label])=><form key={decision} onSubmit={event=>approve(event,decision)}><button className={'btn '+(decision==='early'?'black':'')} disabled={updating || !!planError || (decision==='escalated' ? current?.decision === 'escalated' : !(decision==='early' ? proposedLoad : routineLoad))}>{label}</button></form>)}</footer>
+          <p className="room-caption" role="status">{feedback || (focus?.routine.stale ? 'Stock count is stale.' : !proposedLoad ? 'No additional load in the optimized plan.' : '')}</p></article></div></section>
       </>}
 
       {page === 'Routes' && <>
         {head('Routes')}
         <RoutesWorkspace scenario={scenario} hour={hour} selected={post} focus={mapFocus}
-          select={(index) => { setPost(index); setMapFocus(true); }} review={review} records={records} showShipments={() => navigate('Shipments')}/>
+          select={(index) => { setPost(index); setMapFocus(true); }} review={review} records={shipmentRecords} showShipments={() => navigate('Shipments')}/>
       </>}
 
       {page === 'Shipments' && <>
         {head('Shipments')}
-        <ShipmentsWorkspace records={records} hour={hour} available={available} review={review} route={routeFor} openDispatch={() => navigate('Dispatch')} setHour={setHour}/>
+        <ShipmentsWorkspace records={shipmentRecords} bookings={bookings} hour={hour} available={available} review={review} route={routeFor} openDispatch={() => navigate('Dispatch')} setHour={setHour}/>
       </>}
 
       {page === 'Analysis' && <>
@@ -476,9 +498,7 @@ function App() {
         <div className="post-grid">
           {posts.map((site, index) => {
             const lines = briefs.filter((line) => line.p === index);
-            const views = lines.map((line) => line.entry && line.entry.decision !== 'escalated' && line.entry.arrival !== null
-              ? project(line.p, line.i, scenario, false, line.entry.decision === 'early' ? 'early' : 'routine', line.entry.hour, line.entry.arrival)
-              : line.routine);
+            const views = lines.map((line) => plan.lines[line.p + ':' + line.i].committed);
             const cover = Math.round(views.reduce((sum, view) => sum + (72 - view.hours), 0) / views.length / 72 * 100);
             const short = views.filter((view) => view.hours > 0).length;
             const lowest = views.reduce((best, view, i) => view.values[Math.min(71, hour)] < best.stock ? { i, stock: view.values[Math.min(71, hour)] } : best, { i: 0, stock: views[0].values[Math.min(71, hour)] });
@@ -533,9 +553,7 @@ function App() {
           <div className="supply-board">
             {briefs.filter((line) => line.p === post).map((line) => {
               const SupplyIcon = [Package, Droplets, Bandage][line.i];
-              const view = line.entry && line.entry.decision !== 'escalated' && line.entry.arrival !== null
-                ? project(line.p, line.i, scenario, false, line.entry.decision === 'early' ? 'early' : 'routine', line.entry.hour, line.entry.arrival)
-                : line.routine;
+              const view = plan.lines[line.p + ':' + line.i].committed;
               return <article className="card supply-tile" key={line.i}>
                 <div className="lead-top">
                   <span className={'ico ' + ['tan', 'blue', 'green'][line.i]}><SupplyIcon size={16} strokeWidth={1.75} /></span>
@@ -545,10 +563,10 @@ function App() {
                 <CurveChart
                   hour={hour}
                   onHour={setHour}
-                  label={line.supply.name + ' on hand, routine and early. Drag to move the replay hour.'}
+                  label={line.supply.name + ' on hand with approved and optimized loads. Drag to move the replay hour.'}
                   series={[
-                    { id: 'Routine', values: view.values, emphasis: true },
-                    ...(line.early.early ? [{ id: 'Early', values: line.early.values, emphasis: true, dash: true }] : []),
+                    { id: 'Approved', values: view.values, emphasis: true },
+                    { id: 'Optimized', values: line.early.values, emphasis: true, dash: true },
                   ]}
                 />
                 <div className="lead-body">
@@ -565,13 +583,9 @@ function App() {
         {head('Depot')}
         {(() => {
           const windowHours = posts.length * supplies.length * 72;
-          const shortHours = briefs.reduce((sum, line) => sum + line.routine.hours, 0);
+          const shortHours = Object.values(plan.lines).reduce((sum, line) => sum + line.committed.hours, 0);
           const stocked = Math.round((1 - shortHours / windowHours) * 100);
-          const liveAt = (p: number, i: number) => {
-            const line = briefs.find((entry) => entry.p === p && entry.i === i)!;
-            if (!line.entry || line.entry.hour > hour || line.entry.decision === 'escalated' || line.entry.arrival === null) return line.routine;
-            return project(line.p, line.i, scenario, false, line.entry.decision === 'early' ? 'early' : 'routine', line.entry.hour, line.entry.arrival);
-          };
+          const liveAt = (p: number, i: number) => plan.lines[p + ':' + i].committed;
           const emptyByPost = posts.map((site, p) => {
             const views = supplies.map((_, i) => liveAt(p, i));
             let running = 0;
@@ -582,14 +596,12 @@ function App() {
             const start = views.reduce<number | null>((soonest, view) => view.first === null ? soonest : soonest === null ? view.first : Math.min(soonest, view.first), null);
             return { site, p, values, hours: values[71], start };
           });
-          const outbound = Object.entries(records)
-            .filter(([, entry]) => entry.decision !== 'escalated' && entry.arrival !== null && entry.hour <= hour && entry.arrival > hour)
-            .map(([key, entry]) => ({ p: Number(key.split(':')[0]), i: Number(key.split(':')[1]), entry }));
-          const slots = [0, 1].map((slot) => {
-            const trip = outbound[slot];
-            if (trip) return { slot, mode: 'out' as const, ...trip };
-            return { slot, mode: 'next' as const, mission: ready[slot - outbound.length] };
-          });
+          const slots = ['Truck 01', 'Truck 02'].map((truck) => ({
+            truck,
+            booked: bookings.find((load) => load.vehicle === truck && load.departure <= hour && hour < load.returns)
+              ?? bookings.filter((load) => load.vehicle === truck && hour < load.departure).sort((a, b) => a.departure - b.departure)[0],
+            proposed: plan.optimized.find((load) => load.vehicle === truck),
+          }));
           return <>
             <div className="depot-top">
               <article className="card mix-card">
@@ -599,31 +611,31 @@ function App() {
                   <div className="donut-label"><strong>{stocked}%</strong><small>stocked</small></div>
                 </div>
               </article>
-              {slots.map((slot) => {
-                const mission = slot.mode === 'next' ? slot.mission : undefined;
-                const trip = slot.mode === 'out' ? slot : undefined;
-                const title = trip ? posts[trip.p].name : mission ? posts[mission.p].name : 'Truck ' + (slot.slot + 1);
-                const detail = trip ? supplies[trip.i].name : mission ? supplies[mission.i].name : 'Waiting at the depot';
-                const big = trip ? stamp(trip.entry.arrival) : mission ? mission.saved + 'h' : 'Free';
-                const small = trip ? 'back' : mission ? 'saved if it leaves now' : 'no early run queued';
-                const SiteIcon = [Tent, Waves, Mountain][trip?.p ?? mission?.p ?? 0];
-                return <article className="card truck-card" key={slot.slot}>
+              {slots.map(({truck, booked, proposed}) => {
+                const load = booked ?? proposed;
+                const active = booked && booked.departure <= hour;
+                const title = load ? posts[load.post].name : 'Waiting at the depot';
+                const itemIndex = supplies.findIndex(({id}) => !!load?.quantities[id]);
+                const big = active ? stamp(booked.returns) : load ? stamp(load.departure) : 'Free';
+                const small = active ? 'back at depot' : load ? 'departs' : 'no load queued';
+                const SiteIcon = [Tent, Waves, Mountain][load?.post ?? 0];
+                return <article className="card truck-card" key={truck}>
                   <div className="lead-top">
-                    <span className={'ico ' + (slot.mode === 'out' ? 'tan' : 'green')}><Truck size={16} strokeWidth={1.75} /></span>
-                    <span><h2>{slot.mode === 'out' ? 'On the road' : 'Truck ' + (slot.slot + 1)}</h2><small>{slot.mode === 'out' ? 'Out' : mission ? 'Ready to send' : 'Idle'}</small></span>
+                    <span className={'ico ' + (active ? 'tan' : 'green')}><Truck size={16} strokeWidth={1.75} /></span>
+                    <span><h2>{truck}</h2><small>{active ? 'Out' : booked ? 'Booked' : proposed ? 'Proposed' : 'Idle'}</small></span>
                   </div>
                   <div className="lead-body">
                     <div>
                       <p className="figure"><span>{big}</span><small>{small}</small></p>
-                      <p className="hint"><SiteIcon size={14} strokeWidth={1.75} /> {title} · {detail}</p>
+                      <p className="hint"><SiteIcon size={14} strokeWidth={1.75} /> {title}</p>
                     </div>
-                    <button className="btn black" disabled={!mission} onClick={() => mission && (select(mission.p, mission.i), navigate('Dispatch'))}>Dispatch</button>
+                    <button className="btn black" disabled={!load} onClick={() => load && review(load.post, itemIndex)}>Review</button>
                   </div>
                   <span className="hour-strip" style={{ ['--held' as string]: '#1c1c1f' }} aria-hidden="true">
                     {Array.from({ length: 72 }, (_, h) => {
-                      const busy = trip && trip.entry.arrival !== null && h >= trip.entry.hour && h < trip.entry.arrival;
-                      const proposed = !!mission && h >= hour && h < Math.min(72, hour + mission.travel);
-                      return <i key={h} className={busy ? 'busy' : proposed ? 'held' : 'free'} />;
+                      const busy = bookings.some((entry) => entry.vehicle === truck && entry.departure <= h && h < entry.returns);
+                      const held = proposed && proposed.departure <= h && h < proposed.returns;
+                      return <i key={h} className={busy ? 'busy' : held ? 'held' : 'free'} />;
                     })}
                   </span>
                 </article>;
@@ -650,6 +662,7 @@ function App() {
                       <em className={'pill-status' + (tone === 'stop' ? ' stop' : tone === 'wait' || tone === 'go' ? ' warn' : '')}>{urgent.call}</em>
                     </div>
                     <p className="figure"><span>{num(worst.stock)}</span><small>{supply.unit} on hand now</small></p>
+                    <p className="hint">{plan.depotStock[supply.id]} {supply.unit} unallocated at depot</p>
                     <CurveChart
                       hour={hour}
                       onHour={setHour}
@@ -703,7 +716,7 @@ function App() {
       </>}
 
     </main>
-  </div>;
+  </div></PlanningContext.Provider>;
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

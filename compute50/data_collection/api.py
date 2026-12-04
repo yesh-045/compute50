@@ -2,6 +2,10 @@ from __future__ import annotations
 
 from fastapi import FastAPI, HTTPException, Query, UploadFile
 from fastapi.responses import PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
+
+from ..desk_api import router as desk_router
 
 from .config import default_settings
 from .imports import csv_template, normalized_import_records, parse_csv
@@ -11,6 +15,7 @@ from .storage import DataStore
 
 settings=default_settings(); store=DataStore(settings.database_path,settings.raw_data_path,settings.freshness_hours); service=IngestionService(settings,store)
 app=FastAPI(title="SupplyGuard Data Collection API", version="1.0")
+app.include_router(desk_router)
 
 @app.get("/api/data/locations")
 def locations(): return [x.__dict__ for x in settings.locations]
@@ -50,3 +55,8 @@ async def import_data(dataset:str,file:UploadFile):
         rows=parse_csv(dataset,await file.read()); written=store.save_records(normalized_import_records(dataset,rows,iso_utc(utcnow())))
         return {"dataset":dataset,"rows_received":len(rows),"records_written":written}
     except ValueError as exc: raise HTTPException(422,str(exc))
+
+
+dashboard = Path(__file__).resolve().parents[2] / "dist"
+if (dashboard / "index.html").is_file():
+    app.mount("/", StaticFiles(directory=dashboard, html=True), name="dashboard")

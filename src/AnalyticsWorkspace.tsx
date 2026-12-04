@@ -2,9 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { Activity, ArrowDownToLine, ChartColumn, Grid2X2, Package, Truck } from 'lucide-react';
 import { OperationsMetrics, OperationsSection } from './Operations';
 import { CurveChart } from './Charts';
-import { posts, supplies, type project } from './model';
-
-type Projection = ReturnType<typeof project>;
+import { posts, supplies, type Projection } from './model';
 type AnalysisLine = { p: number; i: number; routine: Projection; surge: Projection; early: Projection; saved: number; call: string };
 const format = (value: number) => Number(value.toFixed(1));
 const stamp = (value: number | null) => value === null ? '—' : 'H' + String(value).padStart(2,'0');
@@ -23,7 +21,7 @@ export function AnalyticsWorkspace({ lines, hour, post, item, select, forecast, 
   const x = (value: number) => 30 + value/72*520;
   const points = (values: number[]) => values.map((value,h)=>x(h)+','+y(value)).join(' ');
   const byPost = posts.map((site,p)=>({site, lines:lines.filter((line)=>line.p===p)})).filter((entry)=>entry.lines.length);
-  const gains = [...lines].filter((line)=>line.early.early && line.saved>0).sort((a,b)=>b.saved-a.saved);
+  const gains = [...lines].filter((line)=>line.saved>0).sort((a,b)=>b.saved-a.saved);
   const exposure = supplies.map((supply,i)=>{
     const group=lines.filter((line)=>line.i===i);
     return {supply, typical:group.reduce((sum,line)=>sum+line.routine.unmet,0), surge:group.reduce((sum,line)=>sum+line.surge.unmet,0)};
@@ -60,12 +58,12 @@ export function AnalyticsWorkspace({ lines, hour, post, item, select, forecast, 
       </OperationsSection>
     </div>
     <div className="analytics-grid">
-      <section aria-label="Selected stock forecast">{forecast}{selected&&<div className="analysis-selection"><span>First routine stockout <b>{stamp(selected.routine.first)}</b></span><span>Routine arrival <b>{stamp(selected.routine.arrival)}</b></span><span>Early arrival <b>{selected.early.early?stamp(selected.early.arrival):'Blocked'}</b></span></div>}</section>
+      <section aria-label="Selected stock forecast">{forecast}{selected&&<div className="analysis-selection"><span>First routine stockout <b>{stamp(selected.routine.first)}</b></span><span>Routine arrival <b>{stamp(selected.routine.arrival)}</b></span><span>Optimized arrival <b>{stamp(selected.early.arrival)}</b></span></div>}</section>
       <OperationsSection title="Delivery impact" description={selected ? posts[selected.p].name + ' · ' + supplies[selected.i].name : 'Select a supply in the exposure grid.'} icon={Truck}>
         {selected && <div className="delivery-impact">
-          <div className="delivery-result"><strong>{selected.early.early ? selected.saved + ' h' : 'Blocked'}</strong><span>{selected.early.early ? 'of shortage avoided by leaving now' : 'An early truck misses the road access window'}</span></div>
+          <div className="delivery-result"><strong>{selected.saved + ' h'}</strong><span>of shortage avoided in the optimized plan</span></div>
           <div className="delivery-hours"><span>H00</span><span>H36</span><span>H72</span></div>
-          {([['Routine', selected.routine], ['Early', selected.early], ['Routine with surge', selected.surge]] as const).filter(([label])=>label!=='Early' || selected.early.early).map(([label,plan])=><div className="delivery-plan" key={label}>
+          {([['Routine', selected.routine], ['Optimized', selected.early], ['Routine with surge', selected.surge]] as const).map(([label,plan])=><div className="delivery-plan" key={label}>
             <div><b>{label}</b><span>Arrives {stamp(plan.arrival)} · {plan.hours} h short</span></div>
             <div className="delivery-track" role="img" aria-label={label+' hourly coverage, '+plan.hours+' shortage hours'}>
               {plan.values.map((stock,index)=><i key={index} data-short={stock+1e-6<plan.rate} title={stamp(index)+' · '+format(stock)+' '+supplies[selected.i].unit+' on hand'}/>)}

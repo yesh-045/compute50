@@ -18,7 +18,7 @@
   },
   "homepage": "https://github.com/yesh-045/compute50#readme",
   "dependencies": {
-    "lucide-react": "^1.87.0",
+    "lucide-react": "0.577.0",
     "maplibre-gl": "^6.20.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

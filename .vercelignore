@@ -1,0 +1,10 @@
+.env*
+.git/
+.venv/
+**/__pycache__/
+compute50/data_collection/
+data/
+docs/
+tests/
+/*.png
+/*.pptx

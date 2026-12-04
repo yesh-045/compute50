@@ -1,40 +1,57 @@
+import { createContext, useContext } from 'react';
+
 export const posts = [
   { name: 'Foothill Post', area: 'Papum Pare', point: [27.18, 93.94], road: [[27.10, 93.61], [27.13, 93.78], [27.18, 93.94]] },
   { name: 'Valley Post', area: 'Lower Subansiri', point: [27.58, 93.81], road: [[27.10, 93.61], [27.35, 93.72], [27.58, 93.81]] },
   { name: 'Ridge Post', area: 'West Kameng', point: [27.27, 92.46], road: [[27.10, 93.61], [27.16, 93.08], [27.27, 92.46]] },
 ];
 export const supplies = [
-  { name: 'Ration kits', unit: 'kits', stock: 24, rate: 1 },
-  { name: 'Drinking water', unit: 'L', stock: 80, rate: 2 },
-  { name: 'Hygiene kits', unit: 'kits', stock: 28, rate: 0.4 },
-];
+  { id: 'rations', name: 'Ration kits', unit: 'kits' },
+  { id: 'water', name: 'Drinking water', unit: 'L' },
+  { id: 'hygiene', name: 'Hygiene kits', unit: 'kits' },
+] as const;
 export const scenarios = ['Normal', 'Forecast closure', 'Demand surge', 'Late field report'] as const;
 export type Scenario = typeof scenarios[number];
 export type Decision = 'early' | 'routine' | 'escalated';
-export type RecordEntry = { decision: Decision; hour: number; arrival: number | null };
-export const shipmentQuantity = (item: number) => [48, 100, 24][item];
+type Item = typeof supplies[number]['id'];
+export type Manifest = {
+  id: string; vehicle: string; post: number; departure: number; arrival: number; returns: number;
+  quantities: Partial<Record<Item, number>>;
+};
+export type Approved = Manifest & { decision: Exclude<Decision, 'escalated'>; hour: number };
+export type RecordEntry = { decision: Decision; hour: number; arrival: number | null; load?: Approved; quantity?: number };
+export type Projection = {
+  arrival: number | null; quantity: number; values: number[]; first: number | null;
+  hours: number; unmet: number; rate: number; stale: boolean;
+};
+type Views = Record<'routine' | 'optimized' | 'surge' | 'optimizedSurge' | 'committed', Projection>;
+export type DeskPlan = {
+  lines: Record<string, Views>; routine: Manifest[]; optimized: Manifest[]; available: number;
+  depotStock: Record<Item, number>; nextArrival: (number | null)[];
+  comparisons: Record<Scenario, { hours: number; posts: number; first: number | null }>;
+};
 
-export function project(post: number, item: number, scenario: Scenario, surge: boolean, decision: 'early' | 'routine', now = 0, bookedArrival?: number | null) {
-  const supply = supplies[item];
-  const closed = scenario === 'Forecast closure' && post === 0;
-  const rate = supply.rate * (surge || scenario === 'Demand surge' ? 1.5 : 1);
-  const travel = 8 + post * 2;
-  const earlyArrival = now + travel;
-  const early = decision === 'early' && (!closed || earlyArrival <= 12 || now >= 60);
-  const scheduled = closed ? 68 : 20 + post * 4;
-  const arrival = bookedArrival !== undefined ? bookedArrival : Math.min(72, early ? earlyArrival : scheduled);
-  const quantity = shipmentQuantity(item);
-  let stock = supply.stock + post * 11;
-  let first: number | null = null;
-  let hours = 0;
-  let unmet = 0;
-  const values = Array.from({ length: 72 }, (_, hour) => {
-    if (hour === arrival) stock += quantity;
-    const initial = stock;
-    const shortage = Math.max(0, rate - stock);
-    if (shortage > 0.00001) { first ??= hour; hours++; unmet += shortage; }
-    stock = Math.max(0, stock - rate);
-    return initial;
+export const PlanningContext = createContext<DeskPlan | null>(null);
+
+export function usePlan() {
+  const plan = useContext(PlanningContext);
+  if (!plan) throw new Error('Dispatch plan is unavailable.');
+  return plan;
+}
+export function findLoad(loads: Manifest[], post: number, item: number) {
+  return loads.find((load) => load.post === post && load.quantities[supplies[item].id]);
+}
+
+export async function requestPlan(scenario: Scenario, hour: number, approved: Approved[], signal: AbortSignal) {
+  const response = await fetch('/api/planning/desk', {
+    signal,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scenario, hour, bookings: approved.map(({ id, quantities }) => ({ id, quantities })) }),
   });
-  return { arrival, early, quantity, values, first: first as number | null, hours, unmet, rate, stale: scenario === 'Late field report' && post === 1 };
+  if (!response.ok) {
+    const result = await response.json().catch(() => null);
+    throw new Error(typeof result?.detail === 'string' ? result.detail : 'The planning service could not generate a dispatch plan.');
+  }
+  return await response.json() as DeskPlan;
 }

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ArrowUpRight, Bandage, ChartColumn, Droplets, Mountain, Package, Tent, Truck, Waves } from 'lucide-react';
 import { CurveChart } from './Charts';
-import { posts, shipmentQuantity, supplies, type RecordEntry } from './model';
+import { posts, supplies, type Approved, type RecordEntry } from './model';
 
 const filters = ['All', 'Scheduled', 'In transit', 'Arrived', 'Escalated'] as const;
 type MovementStatus = Exclude<typeof filters[number], 'All'>;
@@ -10,17 +10,17 @@ const siteIcons = [Tent, Waves, Mountain];
 const supplyIcons = [Package, Droplets, Bandage];
 const tones = ['tan', 'blue', 'green'];
 
-export function ShipmentsWorkspace({ records, hour, available, review, route, openDispatch, setHour }: {
-  records: Record<string, RecordEntry>; hour: number; available: number;
+export function ShipmentsWorkspace({ records, bookings, hour, available, review, route, openDispatch, setHour }: {
+  records: Record<string, RecordEntry>; bookings: Approved[]; hour: number; available: number;
   review: (post: number, supply: number) => void; route: (post: number) => void; openDispatch: () => void;
   setHour: (hour: number) => void;
 }) {
   const [filter, setFilter] = useState<typeof filters[number]>('All');
   const movements = Object.entries(records).map(([id, record]) => {
     const [post, item] = id.split(':').map(Number);
-    const travel = 8 + post * 2;
+    const travel = record.load ? record.load.arrival - record.load.departure : 0;
     const arrival = record.arrival;
-    const departure = arrival === null ? null : Math.max(record.hour, arrival - travel);
+    const departure = record.load?.departure ?? null;
     const status: MovementStatus = arrival === null ? 'Escalated' : hour >= arrival ? 'Arrived' : departure !== null && hour < departure ? 'Scheduled' : 'In transit';
     const remaining = Array.from({ length: 72 }, (_, h) => {
       if (departure === null || arrival === null) return 0;
@@ -32,10 +32,12 @@ export function ShipmentsWorkspace({ records, hour, available, review, route, op
   }).sort((a, b) => (a.arrival ?? 99) - (b.arrival ?? 99) || a.post - b.post);
   const visible = filter === 'All' ? movements : movements.filter((movement) => movement.status === filter);
   const count = (status: MovementStatus) => movements.filter((movement) => movement.status === status).length;
-  const busy = Array.from({ length: 72 }, (_, h) => movements.filter((movement) => movement.departure !== null && movement.arrival !== null && h >= movement.departure && h < movement.arrival).length);
-  const rolling = movements.filter((movement) => movement.status === 'In transit');
-  const waiting = movements.filter((movement) => movement.status === 'Scheduled');
-  const slots = [0, 1].map((slot) => rolling[slot] ?? waiting[slot - rolling.length] ?? null);
+  const busy = Array.from({ length: 72 }, (_, h) => bookings.filter((load) => h >= load.departure && h < load.returns).length);
+  const slots = ['Truck 01', 'Truck 02'].map((truck) => {
+    const movementsForTruck = movements.filter((movement) => movement.record.load?.vehicle === truck);
+    return movementsForTruck.find(({ record }) => record.load!.departure <= hour && hour < record.load!.returns)
+      ?? movementsForTruck.find(({ status }) => status === 'Scheduled');
+  });
 
   return <div className="ship-desk">
     <div className="ship-counts">
@@ -43,7 +45,7 @@ export function ShipmentsWorkspace({ records, hour, available, review, route, op
         const on = filter === title;
         return <button key={title} type="button" className={'card ship-count' + (on ? ' on' : '')} aria-pressed={on} onClick={() => setFilter(on ? 'All' : title)}>
           <span className="lead-top"><span className={'ico ' + (title === 'Escalated' ? 'tan' : title === 'Arrived' ? 'green' : 'blue')}><Truck size={16} strokeWidth={1.75} /></span><h2>{title}</h2></span>
-          <p className="figure"><span>{String(count(title)).padStart(2, '0')}</span><small>{count(title) === 1 ? 'load' : 'loads'}</small></p>
+          <p className="figure"><span>{String(count(title)).padStart(2, '0')}</span><small>{count(title) === 1 ? 'supply line' : 'supply lines'}</small></p>
         </button>;
       })}
     </div>
@@ -51,19 +53,20 @@ export function ShipmentsWorkspace({ records, hour, available, review, route, op
     <div className="depot-top block">
       <article className="card mix-card">
         <div className="lead-top"><span className="ico green"><ChartColumn size={16} strokeWidth={1.75} /></span><h2>Trucks on the road</h2></div>
-        <p className="figure"><span>{rolling.length}</span><small>of 2 · {available} free</small></p>
-        <CurveChart hour={hour} onHour={setHour} label="Trucks in transit across 72 hours. Drag to move the replay hour." series={[{ id: 'Busy', values: busy, emphasis: true }]} />
+        <p className="figure"><span>{2 - available}</span><small>of 2 · {available} free</small></p>
+        <CurveChart hour={hour} onHour={setHour} label="Trucks on round trips across 72 hours. Drag to move the replay hour." series={[{ id: 'Busy', values: busy, emphasis: true }]} />
       </article>
       {slots.map((trip, slot) => {
         const SiteIcon = siteIcons[trip?.post ?? 0];
         const title = trip ? posts[trip.post].name : 'Truck ' + (slot + 1);
         const detail = trip ? supplies[trip.item].name : 'Waiting at the depot';
-        const big = !trip ? 'Free' : trip.status === 'In transit' ? stamp(trip.arrival) : stamp(trip.departure);
-        const small = !trip ? 'no load assigned' : trip.status === 'In transit' ? 'lands' : 'leaves';
+        const returning = trip?.status === 'Arrived';
+        const big = !trip ? 'Free' : returning ? stamp(trip.record.load!.returns) : trip.status === 'In transit' ? stamp(trip.arrival) : stamp(trip.departure);
+        const small = !trip ? 'no load assigned' : returning ? 'back at depot' : trip.status === 'In transit' ? 'arrives' : 'leaves';
         return <article className="card truck-card" key={slot}>
           <div className="lead-top">
             <span className={'ico ' + (trip?.status === 'In transit' ? 'tan' : 'green')}><Truck size={16} strokeWidth={1.75} /></span>
-            <span><h2>{trip?.status === 'In transit' ? 'On the road' : 'Truck ' + (slot + 1)}</h2><small>{trip ? trip.status : 'Idle'}</small></span>
+            <span><h2>{trip?.record.load?.vehicle ?? 'Truck 0' + (slot + 1)}</h2><small>{returning ? 'Returning' : trip ? trip.status : 'Idle'}</small></span>
           </div>
           <div className="lead-body">
             <div>
@@ -106,7 +109,7 @@ export function ShipmentsWorkspace({ records, hour, available, review, route, op
             <p className="figure"><span>{movement.status === 'Escalated' ? 'Held' : movement.status === 'Arrived' ? 'In' : now + 'h'}</span><small>{movement.status === 'Escalated' ? 'no truck' : movement.status === 'Arrived' ? 'at the post' : movement.status === 'Scheduled' ? 'until it leaves' : 'of drive left'}</small></p>
             <CurveChart hour={hour} onHour={setHour} label={posts[movement.post].name + ' ' + supplies[movement.item].name + ' drive remaining'} series={[{ id: movement.id, values: movement.remaining, emphasis: movement.status !== 'Escalated' }]} />
             <div className="lead-body">
-              <p className="hint"><SupplyIcon size={14} strokeWidth={1.75} /> {movement.status === 'Escalated' ? 'Escalated ' + stamp(movement.record.hour) : shipmentQuantity(movement.item) + ' ' + supplies[movement.item].unit + ' · ' + stamp(movement.departure) + '–' + stamp(movement.arrival)}</p>
+              <p className="hint"><SupplyIcon size={14} strokeWidth={1.75} /> {movement.status === 'Escalated' ? 'Escalated ' + stamp(movement.record.hour) : movement.record.quantity + ' ' + supplies[movement.item].unit + ' · ' + stamp(movement.departure) + '–' + stamp(movement.arrival)}</p>
               <button className="btn" onClick={() => review(movement.post, movement.item)}>Review</button>
             </div>
             <button className="link" onClick={() => route(movement.post)}>View on the map <ArrowUpRight size={14} /></button>

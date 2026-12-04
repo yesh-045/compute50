@@ -1,11 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Activity, ArrowUpRight, Boxes, Minus, Maximize, GitBranch, Map, Pause, Play, Plus, RotateCcw, Truck, Zap } from 'lucide-react';
 import './replay-editor.css';
-import { posts, supplies, project, scenarios, type RecordEntry, type Scenario } from './model';
+import { posts, supplies, scenarios, usePlan, type Approved, type Scenario } from './model';
 
 type Snapshot = { hours: number; posts: number; first: string };
 type ReplayProps = {
-  records: Record<string, RecordEntry>; scenario: Scenario; hour: number; available: number; stats: Snapshot;
+  bookings: Approved[]; scenario: Scenario; hour: number; available: number; stats: Snapshot;
   comparisons: Record<Scenario, Snapshot>;
   setHour: (hour: number) => void; choose: (scenario: Scenario) => void; reset: () => void;
   open: (page: 'Routes' | 'Posts' | 'Analysis' | 'Dispatch' | 'Alerts') => void;
@@ -18,7 +18,8 @@ const description: Record<Scenario, string> = {
 };
 const stamp = (hour: number) => 'H' + String(hour).padStart(2, '0');
 
-export function ReplayStudio({ records, scenario, hour, available, stats, comparisons, setHour, choose, reset, open }: ReplayProps) {
+export function ReplayStudio({ bookings, scenario, hour, available, stats, comparisons, setHour, choose, reset, open }: ReplayProps) {
+  const plan = usePlan();
   const [playing, setPlaying] = useState(false);
   const [pane,setPane] = useState<'Stock'|'Events'|'Node'>('Stock');
   const [compare,setCompare] = useState(false);
@@ -28,15 +29,15 @@ export function ReplayStudio({ records, scenario, hour, available, stats, compar
   const closed = scenario === 'Forecast closure' && hour >= 12 && hour < 60;
   const access = closed ? 'Foothill closed' : scenario === 'Forecast closure' && hour < 12 ? 'Closure forecast' : 'Roads open';
   const events = scenario === 'Forecast closure'
-    ? [{ hour: 0, name: 'Forecast issued' }, { hour: 12, name: 'Foothill closes' }, { hour: 60, name: 'Foothill reopens' }, { hour: 68, name: 'Routine arrival' }]
-    : [{ hour: 0, name: scenario === 'Demand surge' ? 'Surge applied' : scenario === 'Late field report' ? 'Stale count flagged' : 'Baseline starts' }, { hour: 20, name: 'First routine arrival' }];
+    ? [{ hour: 0, name: 'Forecast issued' }, { hour: 12, name: 'Foothill closes' }, { hour: 60, name: 'Foothill reopens' }]
+    : [{ hour: 0, name: scenario === 'Demand surge' ? 'Surge applied' : scenario === 'Late field report' ? 'Stale count flagged' : 'Baseline starts' }];
   const currentEvent = events.filter((event) => event.hour <= hour).at(-1);
   const steps = [
     { name: 'Scenario inputs', kind: 'Trigger', value: scenario, icon: Zap, tone: 'source', detail: description[scenario], facts: [['Replay hour', stamp(hour)], ['Last event', currentEvent?.name ?? '—']], target: 'Alerts' as const },
     { name: 'Inventory', kind: 'Stock', value: scenario === 'Late field report' ? '1 stale count' : '9 stock lines', icon: Boxes, tone: 'stock', detail: 'Opening counts and expected deliveries establish the stock available at each post.', facts: [['Posts', '3'], ['Supply types', '3']], target: 'Posts' as const },
-    { name: 'Road access', kind: 'Condition', value: access, icon: Map, tone: 'road', detail: closed ? 'Foothill is closed until H60. The routine load is projected to arrive at H68.' : 'Check road access at the replay hour and review the delivery window.', facts: [['Passable routes', closed ? '2 of 3' : '3 of 3'], ['Foothill access', access]], target: 'Routes' as const },
+    { name: 'Road access', kind: 'Condition', value: access, icon: Map, tone: 'road', detail: closed ? 'Foothill is closed until H60.' : 'Check road access at the replay hour and review the delivery window.', facts: [['Passable routes', closed ? '2 of 3' : '3 of 3'], ['Foothill access', access]], target: 'Routes' as const },
     { name: 'Stockout forecast', kind: 'Projection', value: stats.hours + 'h short', icon: Activity, tone: 'forecast', detail: 'Project supply by item and post. Shortage hours count each affected post–item line.', facts: [['First projected gap', stats.first], ['Posts affected', String(stats.posts)]], target: 'Analysis' as const },
-    { name: 'Dispatch decision', kind: 'Output', value: available + ' trucks free', icon: Truck, tone: 'output', detail: 'Compare early and routine delivery, then approve a load or escalate the shortage.', facts: [['Available trucks', available + ' of 2'], ['Decision', 'Coordinator review']], target: 'Dispatch' as const },
+    { name: 'Dispatch decision', kind: 'Output', value: available + ' trucks free', icon: Truck, tone: 'output', detail: 'Compare the optimized and routine plans, then approve a load or escalate the shortage.', facts: [['Available trucks', available + ' of 2'], ['Decision', 'Coordinator review']], target: 'Dispatch' as const },
   ];
   const selected = steps[step];
   useEffect(() => {
@@ -54,16 +55,17 @@ export function ReplayStudio({ records, scenario, hour, available, stats, compar
   }
 
   const lines = posts.flatMap((post,p)=>supplies.map((supply,i)=>{
-    const entry=records[p+':'+i];
-    const booking=entry && entry.hour<=hour ? entry : undefined;
-    const run=project(p,i,scenario,false,booking?.decision==='early'?'early':'routine',booking?.hour,booking?.arrival);
-    const stock=hour<72 ? run.values[hour] : Math.max(0,run.values[71]-run.rate)+(run.arrival===72?run.quantity:0);
+    const run=plan.lines[p+':'+i].committed;
+    const stock=hour<72 ? run.values[hour] : Math.max(0,run.values[71]-run.rate);
     return {post:post.name,p,i,supply,run,stock};
   }));
-  const log=events.filter(e=>e.hour===0 || e.name.startsWith('Foothill')).map(e=>({...e}));
+  const log=[...events, ...bookings.flatMap(load => [
+    { hour: load.departure, name: load.vehicle+' departed for '+posts[load.post].name },
+    { hour: load.arrival, name: load.vehicle+' delivered to '+posts[load.post].name },
+    { hour: load.returns, name: load.vehicle+' returned to the depot' },
+  ]).filter(event => event.hour <= 72)];
   for(const line of lines){
     const {post,supply,run}=line;
-    if(run.arrival!==null) log.push({hour:run.arrival,name:post+' received '+run.quantity+' '+supply.name.toLowerCase()});
     if(run.first!==null) log.push({hour:run.first,name:post+' · '+supply.name+' demand exceeds stock'});
   }
   const elapsed=log.filter(e=>e.hour<=hour).sort((a,b)=>b.hour-a.hour);
@@ -98,7 +100,7 @@ export function ReplayStudio({ records, scenario, hour, available, stats, compar
       </div>}</section>
     <aside className="compact-dock"><nav aria-label="Replay details">{(['Stock','Events','Node'] as const).map(tab=><button key={tab} aria-pressed={pane===tab} onClick={()=>setPane(tab)}>{tab}{tab==='Events'&&<small>{elapsed.length}</small>}</button>)}</nav>
     {pane==='Stock'&&<section className="compact-stock"><h3>Stock on hand</h3><div className="ops-data-scroll"><table className="ops-table"><thead><tr><th>Post</th>{supplies.map(s=><th key={s.name}>{s.name}</th>)}</tr></thead><tbody>
-        {posts.map((post,p)=><tr key={post.name}><th>{post.name}{scenario==='Late field report'&&p===1&&<small>Stale count</small>}</th>{lines.filter(l=>l.p===p).map(l=><td key={l.i}><b>{Number(l.stock.toFixed(1))}</b> {l.supply.unit}<meter aria-label={post.name+' '+l.supply.name} min={0} max={l.supply.stock+p*11+l.run.quantity} value={l.stock}/></td>)}</tr>)}
+        {posts.map((post,p)=><tr key={post.name}><th>{post.name}{lines.some(l=>l.p===p&&l.run.stale)&&<small>Stale count</small>}</th>{lines.filter(l=>l.p===p).map(l=><td key={l.i}><b>{Number(l.stock.toFixed(1))}</b> {l.supply.unit}<meter aria-label={post.name+' '+l.supply.name} min={0} max={Math.max(1,...l.run.values)} value={l.stock}/></td>)}</tr>)}
       </tbody></table></div></section>}
     {pane==='Events'&&<section className="hour-feed"><h3>Event history</h3><ol>{elapsed.map(e=><li key={e.hour+e.name}><time>{stamp(e.hour)}</time>{e.name}</li>)}</ol></section>}
     {pane==='Node'&&<aside className="rx-inspector replay-inspector" aria-label="Selected workflow step">
